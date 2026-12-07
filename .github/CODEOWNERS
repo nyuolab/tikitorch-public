@@ -1,0 +1,34 @@
+# Code owners for TikiTorch — auto-requests the maintainer's review on PRs touching
+# these paths. CODEOWNERS only requests review; it does not enforce approval
+# unless a repository ruleset or branch-protection rule is configured separately.
+# No such enforcement is assumed here. Replace @RespectableGlioma if the GitHub
+# handle differs.
+
+# Global owner.
+*                          @RespectableGlioma
+
+# Software-closure-critical library surface. Physical DSP claims remain build-specific.
+/tikitorch/nn/             @RespectableGlioma
+/tikitorch/functional.py   @RespectableGlioma
+/tikitorch/models/         @RespectableGlioma
+/tikitorch/audit.py        @RespectableGlioma
+/tikitorch/cli.py          @RespectableGlioma
+/tikitorch/__init__.py     @RespectableGlioma
+/tikitorch/fabric/         @RespectableGlioma
+/tikitorch/fpga/           @RespectableGlioma
+/tikitorch/hardware/       @RespectableGlioma
+
+# Claim-bearing evidence and manuscripts.
+/manuscript/               @RespectableGlioma
+/docs/research/CLAIM_LEDGER.md @RespectableGlioma
+
+# Release metadata, contribution guidance, and CI require owner review.
+/.github/                  @RespectableGlioma
+/pyproject.toml            @RespectableGlioma
+/MANIFEST.in               @RespectableGlioma
+/README.md                 @RespectableGlioma
+/CHANGELOG.md              @RespectableGlioma
+/CITATION.cff              @RespectableGlioma
+/LICENSE                   @RespectableGlioma
+/CONTRIBUTING.md           @RespectableGlioma
+/THIRD_PARTY_NOTICES.md    @RespectableGlioma

@@ -1,0 +1,615 @@
+% Canonical discussion manuscript using the verified ICLR 2027 template.
+% The nine-page initial-submission limit is pinned in template_manifest.json.
+\documentclass{article}
+\usepackage{iclr2027_conference,times}
+\usepackage{microtype,graphicx,booktabs,array}
+\usepackage{xurl}
+\usepackage{hyperref}
+% Discussion-copy label only: retain the pinned upstream style unchanged.
+% Fail visibly if the reviewed template changes either anonymous-copy label.
+\usepackage{etoolbox}
+\makeatletter
+\patchcmd{\@maketitle}
+  {Under review as a conference paper at ICLR 2027}
+  {Discussion draft. Not submitted.}
+  {}{\PackageError{tikitorch}{ICLR running-head label changed}{Review the pinned template before sharing.}}
+\patchcmd{\@maketitle}
+  {Paper under double-blind review}
+  {Discussion draft. Not submitted.}
+  {}{\PackageError{tikitorch}{ICLR title-page label changed}{Review the pinned template before sharing.}}
+\makeatother
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{placeins}
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{assumption}[theorem]{Assumption}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\VJP}{\operatorname{VJP}}
+\newcommand{\cert}{\mathcal{C}}
+\newcommand{\ttorch}{\textsc{TikiTorch}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\title{TikiTorch: Learning with\\Additive Hard Routing}
+\author{Anonymous Authors}
+\hypersetup{colorlinks=true,allcolors=blue,pdfauthor={},pdftitle={TikiTorch: Learning with Additive Hard Routing},pdfsubject={TikiTorch discussion draft; not submitted}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Additive hard routing changes what a neural network needs to retain for
+learning. In an additive tropical layer, each output selects a candidate
+$x_i+w_i$. Once that winner is known, backpropagation sends the incoming
+gradient to the selected input and weight: it needs their addresses, not
+their forward values. Hard selection therefore turns this layer's backward
+computation into routing and accumulation. We present \ttorch{}, a PyTorch
+companion that makes this property usable across an integrated library of
+tropical operators, layers, models, differentiation tools, and backends.
+We characterize when discrete routes suffice for both activation and
+parameter gradients, show how the property composes, and implement packed
+device-resident route tapes within ordinary first-order autograd.
+The resulting design separates the state needed to learn from the values
+needed to run the forward pass. On three source-snapshotted MorphSSM
+configurations, the retained device-tape payload is
+2.04--2.98$\times$ smaller than a specified layer/embedding checkpoint
+boundary set. These measurements establish a compact backward representation,
+not yet lower peak memory or cheaper learning at matched task quality.
+\ttorch{} provides the software and experimental interfaces needed to test
+that next step, while keeping losses, optimizers, and other non-route
+boundaries explicit.
+\end{abstract}
+
+\section{Introduction}
+
+The cost of learning is not just the cost of prediction. Backpropagation
+also needs information from the forward pass, often retained as activations
+or recovered through recomputation. This creates a practical question for
+resource-constrained learning: \emph{can we choose operators whose gradients
+need less information in the first place?} Such a choice could let useful
+models train with longer contexts, larger batches, or smaller hardware.
+It need not make every forward operation cheaper to be valuable.
+
+Additive tropical, or morphological, layers offer a particularly direct
+answer \citep{ritter1996morphological,franchi2020morphological}. Instead of a
+sum of products, consider $y_j=\max_i(x_i+w_{ji})$. Away from a tie, the
+winning candidate is locally an addition. Its derivatives with respect to
+the selected input and weight are both one, and all unselected derivatives
+are zero. Backward therefore follows the recorded winners and accumulates
+gradients. In contrast, a dense layer $y=Wx$ has weight gradient $qx^T$:
+even knowing which dense expert was selected does not remove the input
+values from the parameter update.
+
+The useful simplification is thus in the \emph{derivative graph}: for
+additive hard-selected extrema, activation-valued derivative coefficients
+are replaced by discrete routes. Finding those routes still requires the
+forward comparisons. This is not a claim that hard routing automatically
+makes the forward sparse, or that any sparsely activated architecture can
+discard its activations. It is a consequence of the combination of
+\emph{hard selection and additive parameterization}.
+
+\ttorch{} turns that mathematical structure into a research platform built
+on PyTorch \citep{paszke2019pytorch}. A useful platform needs more than an
+isolated max-plus kernel: researchers need composable layers and models,
+correct gradients through shared operations, compact route recording,
+interoperability with task losses and optimizers, and measurements of the
+complete training step. \ttorch{} connects these pieces so that operator
+choices can be studied jointly with their learning dynamics and systems
+costs. Its general-purpose tropical library is broader than its current
+route-tape adapter; support for each optimized training path is explicit.
+
+We make three contributions:
+\begin{enumerate}
+\item \textbf{A precise explanation of the simplification.} We characterize
+when routes determine both input and trainable-parameter gradients, and
+show how these local rules compose without recovering internal activations.
+Explicit tie rules and counterexamples delimit the result.
+\item \textbf{A library that exploits it.} Tropical operators, neural-network
+modules and model families connect to streamed, packed route tapes,
+first-order PyTorch autograd, pluggable backends, and training-recipe audits.
+The implementation exposes both the optimized subset and its boundaries.
+\item \textbf{An executable evaluation path.} Correctness checks and
+source-bound retained-state measurements establish the measured
+representation benefit. A full-step comparison protocol makes the remaining
+question---useful learning at lower total resource cost---testable.
+\end{enumerate}
+
+Morphological backpropagation already exploits active paths
+\citep{groenendijk2023geometric}, and compact backward encodings have a long
+history \citep{jain2018gist}. Our contribution is not a new chain rule.
+It is an explicit, compositional account of the required learning state,
+realized in a library that lets researchers build, train, and compare the
+corresponding models. Arithmetic audits and historical FPGA experiments
+provide a further path toward specialized hardware, rather than a
+prerequisite for the training-state opportunity.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[>=Latex, every node/.style={font=\small},
+ box/.style={draw,rounded corners,align=center,minimum height=10mm,text width=31mm}]
+\node[box] (forward) at (0,0) {Evaluate additive\\candidates and select};
+\node[box] (boundary) at (4.6,0) {Task readout\\and loss};
+\node[box] (update) at (9.2,-1.8) {Ordinary optimizer\\and parameter state};
+\node[box,fill=black!5] (tape) at (0,-1.8) {Store routes, not\\candidate values};
+\node[box,fill=black!5] (reverse) at (4.6,-1.8) {Route and accumulate\\backward gradients};
+\draw[->] (forward) -- node[above] {outputs} (boundary);
+\draw[->] (forward) -- node[left] {winners} (tape);
+\draw[->] (tape) -- node[above] {decode} (reverse);
+\draw[->] (boundary) -- node[right] {output gradient} (reverse);
+\draw[->] (reverse) -- node[above,align=center,font=\scriptsize] {weight\\gradients} (update);
+\end{tikzpicture}
+\caption{What additive hard routing buys. The forward still evaluates
+candidates, but the shaded backward path uses winner addresses instead of
+their activation values. A supported composite model also records any
+required auxiliary fields, such as normalization exponents. The task
+boundary and optimizer retain their own state; they need not be tropical or
+multiplier-free to benefit from a route-trained body.}
+\label{fig:contracts}
+\end{figure*}
+
+\section{From Forward Values to Backward Routes}
+\label{sec:contract}
+
+\subsection{A Winner Determines Two Gradients}
+
+Consider $y=\max(x_1+w_1,x_2+w_2,x_3+w_3)$ and suppose the second
+candidate wins. Locally, $y=x_2+w_2$. For an incoming gradient
+$q=\partial\mathcal{L}/\partial y$, the selected backward rule is simply
+\begin{equation}
+ \bar x=(0,q,0),\qquad \bar w=(0,q,0).
+ \label{eq:worked-route}
+\end{equation}
+The same result holds for any forward values that produce that winner.
+Saving its index is enough to compute both gradients for \emph{any} later
+value of $q$. This is stronger than sparsity: the surviving derivatives do
+not have activation-dependent magnitudes.
+
+For a batch index $a$, output $j$, and candidate $i$, the general form is
+\begin{equation}
+ y_{aj}=\mathop{\mathrm{ext}}_i(x_{ai}+\sigma w_{ji})+b_j,
+\end{equation}
+where $\mathrm{ext}\in\{\max,\min\}$ and $\sigma\in\{-1,1\}$.
+If $r_{aj}$ is the selected candidate, then
+\begin{align}
+ \bar x_{ai}&=\sum_j q_{aj}\mathbf{1}\{r_{aj}=i\},\nonumber\\
+ \bar w_{ji}&=\sigma\sum_a q_{aj}\mathbf{1}\{r_{aj}=i\},\qquad
+ \bar b_j=\sum_a q_{aj}.
+ \label{eq:main-route}
+\end{align}
+Equation~\ref{eq:main-route} is a scatter-add operation: routes specify the
+destinations and the incoming gradients supply the values. Max versus min
+changes the winner, not the derivative sign; the sign comes from $x+w$
+versus $x-w$. Convolution adds static offset addresses and sums overlapping
+contributions. A top-$k$ \emph{sum} routes to a selected set with unit
+coefficients; averaging would additionally require a scale.
+
+By comparison, hard-selecting a dense expert $y=W_rx$ still gives
+$\bar W_r=qx^T$. Maxout and gated dense networks therefore do not inherit
+route-only parameter gradients simply because they have a winner.
+Smooth mixtures and ordinary layer normalization also generally need
+continuous forward values. These examples identify the architectural
+choice that the mathematics rewards: use trainable additive candidates
+when route-only backward state is desirable, and account for other
+operators at explicit boundaries.
+
+\subsection{The Simplification Composes}
+
+Call a recorded execution \emph{route-sufficient} when its routes, declared
+auxiliary fields, and explicit boundary information determine all required
+input and parameter backward actions. The requirement is joint: knowing
+the input gradient alone is insufficient for training the parameters.
+Shapes, static addresses and any required parameter snapshots are also
+part of the declared reverse-available information. The formal definition
+allows more general sufficient traces (Appendix~\ref{app:composition}).
+
+\begin{theorem}[Trace-sufficient reverse accumulation]
+\label{thm:main}
+For a finite executed graph, suppose every required local input and
+parameter backward action can be computed from its recorded trace and
+declared boundary information, for every incoming gradient. Then the
+complete declared backward program can be evaluated from these records
+and the output gradients, without recovering unrecorded internal
+activations. Where the local rules are classical derivatives, the result
+is the graph's classical vector--Jacobian product.
+\end{theorem}
+
+\noindent\emph{Proof sketch.} Visit nodes in reverse topological order.
+Each node receives the sum of its consumers' gradients, evaluates its
+recorded local backward rule, and adds contributions to its inputs and
+parameters. Induction reproduces ordinary reverse-mode accumulation.
+Fan-out, repeated arguments and shared parameters require addition, not
+the original activation values. Appendix~\ref{app:composition} gives the
+full argument and its application to finite recurrent unrollings.
+
+This result justifies a different execution strategy: record routes while
+the forward is live, release covered internal values when no longer
+needed by the forward, and replay the routes during backward. Residuals
+and overlapping paths may accumulate many contributions; the global
+derivative need not be a permutation or a uniformly sparse matrix.
+The benefit is a structured representation of its \emph{local} actions.
+
+\subsection{How Much State Can a Route Replace?}
+
+An $N$-example, $O$-output, $I$-candidate additive layer can record its winners
+in $NO\lceil\log_2 I\rceil$ logical bits, excluding addresses and metadata.
+Retaining an $NI$-element input at $p$ bits costs $NIp$ bits. Thus even this
+local comparison is favorable only when
+$O\lceil\log_2 I\rceil<Ip$; it is not a universal layer-memory improvement.
+
+For an equal-width layer with $I=O=512$ and FP32 inputs, this logical
+comparison is 9 bits per winner versus 32 bits per input coordinate.
+Actual savings depend on packing, auxiliary fields, and which tensors the
+comparison retains. A wide output head or a large selected set can erase
+the advantage. Appendix~\ref{app:information} derives a conditional coding
+bound over distinguishable backward actions; it does not assert that our
+independent field packing is globally optimal.
+
+\subsection{Ties and Finite Precision}
+
+For exact ties, we select the first index in a fixed candidate order and
+use stable ordering for top-$k$. Replay must reproduce this local rule.
+At a composed nonsmooth boundary, such agreement is not a guarantee of a
+global Clarke subgradient \citep{bolte2020model,bolte2023nonsmooth};
+Appendix~\ref{app:ties} gives a counterexample. Away from boundaries,
+ordinary differentiation applies. A winner with score gap
+$\gamma>2\epsilon$ survives candidate-score perturbations bounded by
+$\epsilon$ (Appendix~\ref{app:margin}).
+
+The equalities above are real-arithmetic identities. Changing the order of
+floating-point additions can alter accumulated gradients even when routes
+match exactly. We therefore test route identity separately from numerical
+gradient and optimizer-trajectory agreement. This distinction is especially
+important for adaptive optimizers near zero gradients.
+
+\section{Making the Mathematics Usable in TikiTorch}
+\label{sec:implementation}
+
+\subsection{A Composable Library, Not an Isolated Kernel}
+
+\ttorch{} exposes \code{functional}, \code{nn}, \code{models},
+\code{optim}, and \code{autodiff} namespaces over ordinary PyTorch tensors.
+Its operators include additive extrema, top-$k$ aggregation and
+morphological convolution; modules compose them into projections,
+normalization, sequence blocks and attention variants. Model families
+include tropical MLPs, MorphSSM, tropical transformers and mixtures of
+tropical experts. Researchers can change an architectural component
+without rebuilding the surrounding data, loss and training machinery.
+Soft relaxations and conventional input/output layers support comparisons,
+but do not automatically inherit the hard operator's route-only backward.
+
+This breadth makes the mathematical property experimentally useful.
+An operator-level observation can be tested in a complete model, and a
+route-efficient body can be evaluated together with the boundaries a task
+actually needs. Conversely, making those boundaries visible identifies
+where an attractive local saving is lost. \ttorch{} is a PyTorch companion,
+not a replacement for its tensor runtime or a claim that every library
+model already has an optimized route implementation.
+
+\subsection{From Selected Operators to a Device Route Tape}
+
+The hard kernels tile candidate intermediates and accumulate backward
+contributions directly, avoiding a materialized batch--output--input
+gradient tensor. Public layers resolve an explicit backend binding, then
+the logical default and the tensor's physical device. A backend providing
+correct forward values must separately support the required route semantics
+before it can participate in route replay.
+
+For the supported hard MorphSSM configuration, the forward streams layer
+winners into a \code{DeviceRouteTape}. There is no preliminary list of
+all layer activation caches. Packing and decoding operate on the input
+device, with at most seven padding bits per byte-aligned field. An
+unpacked option stores owned int64 fields, allowing the effect of packing
+to be measured separately from changing the backward representation.
+Portable export adds versioned framing and a configuration fingerprint;
+its host access is not part of the training path.
+
+The current tape adapter supports token-embedding MorphSSM with hard
+single-scale depthwise convolution, tropical projection/normalization,
+a top-$k$ sum head and unit residuals. It rejects soft layers, recurrent
+scans, parameter aliases and modified forward behavior. Thus the library
+offers a broad architecture space while the tape implements a narrow,
+tested starting point. Extending it means implementing and checking each
+new local backward rule, not merely enabling an unsupported model flag.
+
+\subsection{Interoperability Without Hiding Boundary Costs}
+
+\code{route\_logits(model, ids)} plugs into ordinary
+\code{loss.backward()} and optimizer calls, using PyTorch's saved-tensor
+mechanism to retain routes. A lower-level forward/VJP interface accepts an
+output gradient and returns named parameter gradients without mutating
+\code{.grad}. Both interfaces are first order. This separation permits
+standard task losses and updates: a route-sufficient body does not require
+a novel optimizer, a tropical loss, or a wholly multiplier-free pipeline.
+It also provides the interface for future conventional readout boundaries,
+whose saved values and computation must be included in the comparison.
+
+For supported normalization, a row is centered and rescaled by $2^{-s}$,
+where $s=\operatorname{clip}(\operatorname{round}(\log_2 a),-8,8)$ and $a$
+is its clamped mean absolute centered value. Under the implemented
+stop-gradient rule for the rounded exponent,
+\begin{equation}
+ \bar x=2^{-s}\bigl(q-\operatorname{mean}(q)\bigr).
+\end{equation}
+Five bits encode $s$, so this backward rule needs a small auxiliary field
+rather than the original normalization statistics. It is not a pure
+unit-coefficient route: the exponent and centering operation remain part
+of the computation. Embeddings similarly require token addresses, and
+dropout requires its realized gates. Logits, output gradients, live
+workspaces and optimizer moments are not eliminated by packing routes.
+Appendix~\ref{app:payload} specifies the retained fields.
+
+\subsection{An Additional Path Toward Restricted Arithmetic}
+
+The same additive structure also motivates learning on hardware where
+multipliers are expensive. That is a separate question from how much state
+backward needs. For example, a route-trained body can use conventional
+cross-entropy and AdamW, even though those operations do not form a
+multiplier-free training recipe.
+
+To study this second opportunity, \ttorch{} can inspect modules or trace
+a complete forward--loss--backward--update step against a declared
+arithmetic vocabulary. The executed audit reports safe, unsafe or unknown;
+unrecognized operations cannot produce a passing report. Reports record
+the observed paths, dtype/device and operator semantics, including
+data-dependent host extraction. This helps locate the operations a
+restricted-hardware recipe would need to replace. A software pass is not
+proof of physical zero-DSP use or measured energy savings: those require
+build-specific synthesis and silicon evidence. The historical FPGA kernels
+are separate implementations, not automatic exports of the current tape.
+
+\section{Evaluation}
+\label{sec:evaluation}
+
+The evaluation follows the causal argument: first establish that routes
+reproduce the intended gradients, then measure what they retain, and
+finally ask whether the resulting training system improves a useful
+workload. The current results establish the first two steps. The third
+requires optimizer-trajectory agreement, strong systems baselines and
+held-out task quality. The artifact links each reported measurement to
+its source, configuration and raw record.
+
+\subsection{Reverse Correctness and Current-Code Retained State}
+
+The tests exercise primitive and composed VJPs, overlapping convolution,
+fan-out, exact ties, empty leading shapes, temperatures, serialization,
+saved-tensor hooks and supported-model training trajectories. Float64 finite
+differences are used away from boundaries; tie fixtures compare the declared
+local rule. Dtype-appropriate numerical tolerances are separate from exact
+index identity. Higher derivatives and unsupported model modifications are
+rejected rather than silently assigned a derivative.
+
+Table~\ref{tab:current-state} uses a CPU protocol on the preserved
+implementation snapshot: batch one, vocabulary 38, top-$k$ sum with $k=8$, hard routing,
+no dropout, kernel width seven, and fixed parameter/input seeds. The supplied output cotangent
+is common to eager differentiation and replay. Each row checks output and
+parameter-reverse agreement and records device payload and portable-export
+bytes. The comparator is the explicitly specified FP32 layer/embedding
+checkpoint boundary set, $(L+1)BTD\cdot4$ bytes, not a measured peak or the
+best possible checkpoint schedule. Parameter and optimizer storage are
+excluded symmetrically.
+
+\begin{table*}[t]
+\centering
+\caption{Source-snapshotted retained-state audit. Payload is actual device-tape
+storage; portable includes export framing. ``Boundary B'' is the specified
+layer/embedding checkpoint retained set; Ratio is Boundary B / Packed B.
+Both use a common supplied-cotangent boundary, not
+allocator peak or an optimal schedule. Ratios do not include recomputation,
+traffic, transient workspace, loss construction or optimizer state.
+Exact source and configuration fingerprints accompany every row.}
+\label{tab:current-state}
+\small
+\input{generated/current_retained_state.tex}
+\end{table*}
+
+The important dependence is structural, not a single compression factor.
+Projection winners grow with $BTLD\log D$, whereas a $k$-winner vocabulary
+head contributes $BTVk\lceil\log_2D\rceil$ bits and can dominate the record.
+Auxiliary normalization and dropout fields further narrow the saving.
+The older portable implementation has a separate three-cell accounting
+archive (Appendix~\ref{app:legacy-state}); those historical rows are neither
+substituted for current device measurements nor pooled into a new run.
+
+\subsection{Full-Step Comparisons and Optimizer Sensitivity}
+
+The full-step protocol compares eager autograd, native compiled autograd,
+checkpointing, and compiled unpacked/packed replay from identical initial
+models and batches. Loss, precision, optimizer and update count are shared;
+packing, decoding and optimizer work belong inside the measured step.
+Gradients and parameters are checked after the same complete update count,
+not only on a fresh single step. Appendix~\ref{app:methods} specifies the
+resource accounting and failure handling.
+
+The comparator includes eager and compiled checkpoint policies, with
+separate observations of selective-save policy calls. Compiled observations
+describe tracing, not measured kernel counts or recomputation savings.
+The present retained-byte table and small CPU checks are not a substitute
+for matched-quality, target-device comparisons.
+An initial ten-case CPU pilot passes the measured-final-state checks but
+does not show a packed-replay speed advantage over the best baseline
+(Appendix~\ref{app:cpu-pilot}).
+
+A local FP32 failure illustrates why the optimizer belongs in this test.
+The benchmark compiles the model and its backward computation; the stock
+AdamW update itself remains eager \citep{loshchilov2019adamw}. Nevertheless, feeding it compiled
+gradients fails a strict repeated-update comparison for ordinary autograd
+as well as packed and unpacked replay. In the diagnosed case, the first
+primitive difference is a mean reduction in the initial normalization,
+despite identical embeddings. Small accumulation differences can leave
+nonzero residual gradients where an invariant loss would give zero.
+Ignoring the separate weight-decay term, AdamW's first adaptive update
+from zero moments has the form
+\begin{equation}
+ \Delta\theta=-\eta\frac{g}{|g|+\epsilon}.
+\end{equation}
+Thus a gradient difference near $\epsilon$ can produce a substantial
+fraction of the learning-rate-sized update. This is a numerical
+sensitivity of the complete recipe, not evidence that route replay uses
+the wrong mathematical derivative or that AdamW itself was miscompiled.
+An explicit epsilon experiment gives a bounded practical response. On the
+diagnostic CPU configuration, $\epsilon=10^{-4}$ passes 20 fresh-batch
+updates for seeds 0, 1 and 2 across compiled autograd and both route paths,
+using the unchanged $10^{-4}$ absolute/relative tolerances. The default
+$10^{-8}$ fails; $10^{-6}$ passes some short checks but fails two seeds in
+the longer test. These are different configurations of standard AdamW,
+not a new optimizer or a claim that its default has been repaired.
+Appendix~\ref{app:optimizer-diagnostic} records the controls and scope;
+Appendix~\ref{app:adamw-sensitivity} gives the first-step sensitivity bound.
+The epsilon setting must be shared by every comparison arm and its
+learning-quality effect remains to be tested. Failed trajectories still
+cannot serve as speedup denominators.
+
+\subsection{A Separate Hardware Feasibility Study}
+
+Historical FPGA experiments explore a longer-term consequence of the
+arithmetic: full learning transitions on fabric. An integer MorphSSM
+kernel performs forward, lookup-table loss differentiation, reverse routing
+and SignSGD \citep{bernstein2018signsgd}; a separate dyadic classifier
+performs fabric-only updates with small-scale held-out MNIST evaluation.
+These results concern specialized implementations, not current-Python
+export equivalence or competitive language learning. Their observable
+agreement, evaluator discrepancy and unresolved timing/power limitations
+are reported in Appendix~\ref{app:hardware}. They are feasibility evidence,
+not the basis of the current training-state claim.
+
+\section{Related Work}
+
+\paragraph{Morphological learning and hard selection.}
+Morphological networks and their deep variants establish learned extrema
+of additive candidates \citep{ritter1996morphological,franchi2020morphological}.
+Geometric back-propagation already uses active morphological paths
+\citep{groenendijk2023geometric}. We make their required state-and-parameter
+backward information explicit and connect it to a reusable execution
+interface. Maxout \citep{goodfellow2013maxout} and tropical representations
+of dense ReLU networks \citep{zhang2018tropical} offer related geometry,
+but selecting a dense affine branch does not remove its activation-valued
+weight derivatives. Expressivity and sparse-gradient trainability remain
+architectural questions \citep{fotopoulos2025training}, not consequences of
+the route-sufficiency theorem.
+
+\paragraph{Reducing backward state.}
+Adjoint tapes and checkpoint schedules trade saved values for reverse work
+\citep{giering1998recipes,griewank2000revolve,chen2016sublinear,jain2020checkmate};
+reversible networks reconstruct values through architectural structure
+\citep{gomez2017reversible}. Pooling switches and Gist already retain compact
+backward-relevant encodings \citep{zeiler2014visualizing,jain2018gist}.
+Few-bit Backward and GACT compress derivative or activation information
+\citep{novikov2023fewbit,liu2022gact}. Our representation is exact for its
+declared local rule, including additive-parameter gradients. It is
+complementary to checkpointing at uncovered boundaries, rather than a
+universal replacement for recomputation or compression. FlashAttention's
+IO-aware design also illustrates why retained bytes must be connected to
+actual data movement and latency \citep{dao2022flashattention}.
+
+\paragraph{Low-arithmetic learning.}
+AdderNet, DeepShift and ShiftAddNet change learned-layer arithmetic
+\citep{addernet,deepShift,shiftaddnet}; low-precision and piecewise-affine
+training extend this idea across the learning step
+\citep{liu2023multfree,kosson2023multiplicationfree}. MatMul-free language
+modeling and BitNet provide important scalable quality/resource comparators
+\citep{zhu2024matmulfree,ma2024bitnet,ma2025bitnet}. These approaches are
+distinct from native additive tropical parameterization, and complete
+multiplication-free training predates \ttorch{}. FINN provides related
+FPGA inference infrastructure \citep{umuroglu2017finn}, not a matched
+training baseline. Our focus is the backward-state opportunity and the
+library needed to evaluate it, with restricted arithmetic as an additional
+design choice.
+
+\section{Toward Cheaper Useful Learning}
+
+The remaining empirical question is whether the simpler backward graph
+helps a model learn a useful task with less total resource cost. There are
+two complementary comparisons. Holding the model and training recipe
+fixed isolates the route implementation against eager, compiled and
+strong checkpoint baselines. Holding useful task quality fixed asks
+whether a tropical model is competitive with tuned conventional or
+low-arithmetic models. Neither comparison can substitute for the other.
+
+Hard routing can also make optimization harder: only selected candidate
+parameters receive a local gradient. Route coverage, gradient density,
+route churn and soft-to-hard schedules are therefore informative
+ablations \citep{fotopoulos2025training}. Any soft training phase has its
+own backward state and cost. Historical language-model endpoints in the
+artifact favor the dense baseline under unequal parameter/token budgets;
+they motivate further modeling work rather than a language-quality claim
+(Appendix~\ref{app:host-quality}). Synthetic learning regressions check
+integration, not generalization.
+
+After validating the optimizer recipe on the intended workload and device,
+the next systems study should
+compare complete steps under the same numerical recipe, including
+compatible compiled-checkpoint policies. A convincing task result would
+then demonstrate matched held-out quality at lower measured memory or on
+smaller hardware across multiple seeds. For language pretraining, the
+vocabulary head is an early feasibility gate: a top-$k$ route record grows
+with vocabulary size, while a conventional head introduces a separate
+value-dependent boundary. Both can dominate a compact model body.
+
+These costs are exactly why a comprehensive library matters. It lets the
+operator, architecture, retained-state representation and optimizer be
+varied within one testable training system. The mathematical simplification
+defines a design opportunity; the complete workload decides whether it is
+useful. Current results do not establish deployment-scale GPU capacity,
+time-to-quality or energy improvements.
+
+\section{Conclusion}
+
+Additive hard routing changes what backpropagation needs to remember.
+For supported operators, winner addresses replace activation-valued
+derivative coefficients, and backward becomes routing and accumulation.
+\ttorch{} connects that structure to composable models, packed device
+tapes and ordinary PyTorch training. The present measurements establish a
+smaller retained representation under a specified boundary. The next
+scientific test is whether this foundation makes useful learning cheaper
+or accessible on smaller hardware.
+\FloatBarrier
+\label{main:end}
+
+\section*{Ethics Statement}
+
+Reducing the state or arithmetic required for learning could broaden access
+to on-device adaptation and resource-constrained research. The present work
+does not establish reduced environmental impact: total training budgets,
+achieved quality and board-level energy would need measurement. Mislabeling
+a partial arithmetic trace as hardware certification could also mislead
+deployment decisions. We therefore make unknown operations, unsupported
+derivative rules and failed comparisons explicit. Applications involving
+personal data require their own privacy and safety assessment; compact
+route records are not a privacy mechanism.
+
+\section*{Reproducibility Statement}
+
+The selected reverse rules and proofs are given in Appendix~\ref{app:theory}.
+Appendix~\ref{app:methods} specifies the configurations, accounting boundaries
+and numerical diagnostics. The artifact contains source-bound records,
+table reducers, integrity checks and an offline PDF freshness check.
+These support local reproduction; an independently reproduced release
+candidate and a distributable anonymous source bundle remain to be reviewed.
+
+\section*{AI Use Statement}
+
+Generative AI tools assisted manuscript organization and drafting, mathematical
+exposition and proof review, literature discovery, experimental design,
+software implementation and testing, and interpretation of the numerical
+diagnostics. Automated tests and source/evidence checks accompany this work.
+This is a discussion draft: human authors must independently verify the
+scientific content and finalize this disclosure before any submission;
+automated checks do not substitute for that review.
+
+\bibliographystyle{iclr2027_conference}
+\bibliography{refs}
+
+\clearpage
+\onecolumn
+\appendix
+\input{theory_appendix}
+\input{methods_appendix}
+\end{document}

@@ -1,0 +1,17 @@
+# PyPI archives distribute the library, not the manuscript's research archive.
+# Run the complete test suite from a Git source checkout: its fixtures and runners
+# deliberately depend on checkout-only scripts, documentation and evidence.
+prune manuscript
+# Legacy root guard; historical drafts now live under manuscript/archive/.
+prune papers
+prune results
+prune scripts
+prune tests
+
+# Generated local products must not leak into a source distribution.
+prune build
+prune dist
+prune site
+prune .venv
+# Environment templates may be tracked for contributors, but are not library data.
+global-exclude __pycache__ *.py[cod] .DS_Store .env .env.*

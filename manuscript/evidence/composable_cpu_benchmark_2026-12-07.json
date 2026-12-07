@@ -1,0 +1,172 @@
+{
+  "schema": "tikitorch.composable_benchmark.v1",
+  "device": "cpu",
+  "scale": "standard",
+  "python": "3.11.5",
+  "torch": "2.10.0",
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "cpp_available": true,
+  "triton_available": false,
+  "rows": [
+    {
+      "mode": "int64",
+      "backend": "pytorch_ref",
+      "route_bytes": 4110336,
+      "float_activation_bytes": 0,
+      "median_ms": 95.001,
+      "min_ms": 93.556,
+      "peak_cuda_bytes": null,
+      "model": "MorphSSM(D=128,L=4,B=4,T=96)"
+    },
+    {
+      "mode": "packed",
+      "backend": "pytorch_ref",
+      "route_bytes": 353136,
+      "float_activation_bytes": 0,
+      "median_ms": 176.422,
+      "min_ms": 155.238,
+      "peak_cuda_bytes": null,
+      "model": "MorphSSM(D=128,L=4,B=4,T=96)"
+    },
+    {
+      "mode": "compact",
+      "backend": "cpp_cpu",
+      "route_bytes": 516480,
+      "float_activation_bytes": 0,
+      "median_ms": 20.626,
+      "min_ms": 18.99,
+      "peak_cuda_bytes": null,
+      "model": "MorphSSM(D=128,L=4,B=4,T=96)"
+    },
+    {
+      "mode": "packed",
+      "backend": "cpp_cpu",
+      "route_bytes": 353136,
+      "float_activation_bytes": 0,
+      "median_ms": 22.045,
+      "min_ms": 20.812,
+      "peak_cuda_bytes": null,
+      "model": "MorphSSM(D=128,L=4,B=4,T=96)"
+    },
+    {
+      "mode": "int64",
+      "backend": "pytorch_ref",
+      "route_bytes": 544768,
+      "float_activation_bytes": 0,
+      "median_ms": 11.927,
+      "min_ms": 11.399,
+      "peak_cuda_bytes": null,
+      "model": "TropicalMLP(D=256,L=4,B=32)"
+    },
+    {
+      "mode": "packed",
+      "backend": "pytorch_ref",
+      "route_bytes": 37376,
+      "float_activation_bytes": 0,
+      "median_ms": 16.69,
+      "min_ms": 14.98,
+      "peak_cuda_bytes": null,
+      "model": "TropicalMLP(D=256,L=4,B=32)"
+    },
+    {
+      "mode": "compact",
+      "backend": "cpp_cpu",
+      "route_bytes": 68096,
+      "float_activation_bytes": 0,
+      "median_ms": 2.798,
+      "min_ms": 2.418,
+      "peak_cuda_bytes": null,
+      "model": "TropicalMLP(D=256,L=4,B=32)"
+    },
+    {
+      "mode": "packed",
+      "backend": "cpp_cpu",
+      "route_bytes": 37376,
+      "float_activation_bytes": 0,
+      "median_ms": 3.052,
+      "min_ms": 2.819,
+      "peak_cuda_bytes": null,
+      "model": "TropicalMLP(D=256,L=4,B=32)"
+    },
+    {
+      "mode": "int64",
+      "backend": "pytorch_ref",
+      "route_bytes": 943104,
+      "float_activation_bytes": 0,
+      "median_ms": 4.699,
+      "min_ms": 3.98,
+      "peak_cuda_bytes": null,
+      "model": "TropicalCNN(C=16/32,B=8,16x16)"
+    },
+    {
+      "mode": "packed",
+      "backend": "pytorch_ref",
+      "route_bytes": 54544,
+      "float_activation_bytes": 0,
+      "median_ms": 13.809,
+      "min_ms": 12.554,
+      "peak_cuda_bytes": null,
+      "model": "TropicalCNN(C=16/32,B=8,16x16)"
+    },
+    {
+      "mode": "compact",
+      "backend": "cpp_cpu",
+      "route_bytes": 118528,
+      "float_activation_bytes": 0,
+      "median_ms": 5.004,
+      "min_ms": 4.897,
+      "peak_cuda_bytes": null,
+      "model": "TropicalCNN(C=16/32,B=8,16x16)"
+    },
+    {
+      "mode": "packed",
+      "backend": "cpp_cpu",
+      "route_bytes": 54544,
+      "float_activation_bytes": 0,
+      "median_ms": 5.497,
+      "min_ms": 5.203,
+      "peak_cuda_bytes": null,
+      "model": "TropicalCNN(C=16/32,B=8,16x16)"
+    },
+    {
+      "mode": "int64",
+      "backend": "pytorch_ref",
+      "route_bytes": 818176,
+      "float_activation_bytes": 0,
+      "median_ms": 21.624,
+      "min_ms": 21.358,
+      "peak_cuda_bytes": null,
+      "model": "TropicalTransformer(D=64,L=2,B=2,T=32)"
+    },
+    {
+      "mode": "packed",
+      "backend": "pytorch_ref",
+      "route_bytes": 76744,
+      "float_activation_bytes": 0,
+      "median_ms": 48.067,
+      "min_ms": 46.067,
+      "peak_cuda_bytes": null,
+      "model": "TropicalTransformer(D=64,L=2,B=2,T=32)"
+    },
+    {
+      "mode": "compact",
+      "backend": "cpp_cpu",
+      "route_bytes": 106304,
+      "float_activation_bytes": 0,
+      "median_ms": 5.652,
+      "min_ms": 5.48,
+      "peak_cuda_bytes": null,
+      "model": "TropicalTransformer(D=64,L=2,B=2,T=32)"
+    },
+    {
+      "mode": "packed",
+      "backend": "cpp_cpu",
+      "route_bytes": 76744,
+      "float_activation_bytes": 0,
+      "median_ms": 6.312,
+      "min_ms": 5.774,
+      "peak_cuda_bytes": null,
+      "model": "TropicalTransformer(D=64,L=2,B=2,T=32)"
+    }
+  ]
+}

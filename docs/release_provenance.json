@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "scope": "Focused public route-sufficient tropical autodiff release tree; HDK RTL excluded and archived in tag v0.2.0-archive-2026-12",
+  "records": [
+    {
+      "id": "aws_ddr_muzero",
+      "path": "tikitorch/hardware/hdk/cl_forge_muzero_ddr/design/cl_forge_muzero_ddr.sv",
+      "sha256": "dab074ebb9edf17f0945612a009be3add48fe0dcf9f50de4ce6462dce15c92c7",
+      "status": "excluded_from_release",
+      "finding": "File header identifies sh_ddr instantiation adapted from HDK unused_ddr_template; excluded from release tree.",
+      "evidence": [
+        "Removed tikitorch/hardware/hdk/ on main (2026-12-07) after archiving full research tree to tag v0.2.0-archive-2026-12.",
+        "Clean public-release orphan branch contains zero HDK RTL or vendor blobs."
+      ],
+      "reviewed_by": "project-owner (2026-12-07 Option 1 release slim-down)"
+    },
+    {
+      "id": "aws_ddr_pc",
+      "path": "tikitorch/hardware/hdk/cl_forge_pc_ddr/design/cl_forge_pc_ddr.sv",
+      "sha256": "9d8874061a96e6c1658c3589e3fef2b4d39b6d2074a5704dd633bacaf78bd084",
+      "status": "excluded_from_release",
+      "finding": "File header identifies verbatim reuse of the MuZero DDR wiring, including sh_ddr; excluded from release tree.",
+      "evidence": [
+        "Removed tikitorch/hardware/hdk/ on main (2026-12-07) after archiving full research tree to tag v0.2.0-archive-2026-12.",
+        "Clean public-release orphan branch contains zero HDK RTL or vendor blobs."
+      ],
+      "reviewed_by": "project-owner (2026-12-07 Option 1 release slim-down)"
+    },
+    {
+      "id": "aws_ddr_pc_train",
+      "path": "tikitorch/hardware/hdk/cl_forge_pc_train_ddr/design/cl_forge_pc_train_ddr.sv",
+      "sha256": "ddbd8969956b95f2f167808398ebf3b9c4f82f1c3124eb6d701ca3ef1168514a",
+      "status": "excluded_from_release",
+      "finding": "Related DDR wrapper retaining the adapted sh_ddr wiring; excluded from release tree.",
+      "evidence": [
+        "Removed tikitorch/hardware/hdk/ on main (2026-12-07) after archiving full research tree to tag v0.2.0-archive-2026-12.",
+        "Clean public-release orphan branch contains zero HDK RTL or vendor blobs."
+      ],
+      "reviewed_by": "project-owner (2026-12-07 Option 1 release slim-down)"
+    },
+    {
+      "id": "aws_ddr_train_s1",
+      "path": "tikitorch/hardware/hdk/cl_forge_train_step_s1/design/cl_forge_train_step_s1.sv",
+      "sha256": "5056e97b1039719fb2e4df258b0f792612e415f2be091650e862e5633a05df0e",
+      "status": "excluded_from_release",
+      "finding": "Related DDR wrapper retaining the adapted sh_ddr wiring; excluded from release tree.",
+      "evidence": [
+        "Removed tikitorch/hardware/hdk/ on main (2026-12-07) after archiving full research tree to tag v0.2.0-archive-2026-12.",
+        "Clean public-release orphan branch contains zero HDK RTL or vendor blobs."
+      ],
+      "reviewed_by": "project-owner (2026-12-07 Option 1 release slim-down)"
+    },
+    {
+      "id": "retained_git_history",
+      "status": "excluded_from_release",
+      "finding": "Clean orphan public-release branch (release/public) cut from the post-slimming tree; contains zero historical commits, vendor HDK RTL, design checkpoints, or Developer_CL archives.",
+      "evidence": [
+        "Created via git checkout --orphan release/public on 2026-12-07 from verified commit fa40e21.",
+        "Full historical research tree archived privately in tag v0.2.0-archive-2026-12 (not reachable from release/public).",
+        "Verified zero .sv / tikitorch/hardware/hdk / Developer_CL objects reachable from release/public."
+      ],
+      "reviewed_by": "project-owner (2026-12-07 clean orphan public release)"
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+# `tikitorch.prune`
+
+::: tikitorch.prune
