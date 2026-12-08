@@ -16,7 +16,7 @@ Most use synthetic data; read each script's arguments before starting a longer r
 | `topk_softening.py` | Inspect hard and softened top-k routing | `python examples/topk_softening.py --smoke` |
 
 The source and any additional flags are in the
-[`examples/` directory](https://github.com/nyuolab/tikitorch-public/tree/main/examples).
+[`examples/` directory](https://github.com/nyuolab/tikitorch/tree/main/examples).
 The three character-LM ablations use deterministic built-in text by default and
 accept `--text path/to/corpus.txt` for an external corpus.
 

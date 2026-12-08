@@ -90,7 +90,7 @@ image ─►┌──────────── MorphConvBlock × len(channe
 Use for: image-classification experiments with learned dilation/erosion features.
 Compare `head_type="linear"` and `head_type="tropical"` as an explicit ablation rather
 than treating the head choice as a performance-neutral replacement. See
-[notebook 03](https://github.com/nyuolab/tikitorch-public/blob/main/notebooks/03_vision_cnn.ipynb).
+[notebook 03](https://github.com/nyuolab/tikitorch/blob/main/notebooks/03_vision_cnn.ipynb).
 
 ## Heads and other boundaries
 

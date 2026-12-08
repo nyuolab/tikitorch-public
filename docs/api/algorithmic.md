@@ -10,7 +10,7 @@ from tikitorch.algorithmic import load_reasoner
 model = load_reasoner("zoo/algorithmic/running_max.tt")
 ```
 
-See the [model-zoo guide](https://github.com/nyuolab/tikitorch-public/blob/main/zoo/README.md)
+See the [model-zoo guide](https://github.com/nyuolab/tikitorch/blob/main/zoo/README.md)
 for every shipped checkpoint, its recorded metrics, and the legacy image-sequence
 loading path.
 

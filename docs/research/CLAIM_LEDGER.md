@@ -1,6 +1,6 @@
 # TikiTorch research claim ledger
 
-Status: canonical working ledger, updated 2026-12-07 (focus on composable route-sufficient tropical autodiff).
+Status: canonical working ledger, updated 2026-12-08 (focus on composable route-sufficient tropical autodiff & stateless Philox Gumbel-Route).
 
 This file controls research wording for TikiTorch. A result may be described
 more narrowly than this ledger, but not more broadly without adding evidence
@@ -36,6 +36,30 @@ current and historical evidence separately.
   `TritonBackend` step latency vs. `torch.compile` + activation checkpointing, and
   multi-seed task convergence parity (`int64`/`compact`/`packed`) remain pending
   execution on a CUDA + Triton GPU.
+- **TT-COMP-003 (Established & Measured — CPU Gumbel-Route Theory & Two-Regime Ablation):**
+  Stateless 10-round Philox-4x32 centered Gumbel perturbation (`gumbel_route(tau)`,
+  `GumbelRouteScheduler`) inside `_cpp_kernels.cpp`, `triton_backend.py`, and
+  `tikitorch.functional` achieves exact soft-tropical (`logsumexp`) forward expectations,
+  variance $(\pi^2/6)\tau^2$, unbiased local scatter-add VJPs, and closed-form Frobenius
+  variance $\sum_{a,j} q_{aj}^2(1 - \|p_{aj}(\tau)\|_2^2)$ while retaining `0 B`
+  floating-point activations and `0 B` saved RNG noise. Across 5 seeds (`0..4`) on CPU:
+  (a) in the sub-threshold dead-prototype morphological hyperbox regime (`MorphBoxNet`),
+  1-winner `gumbel_k1` (`6,016 B` packed routes, `0 B` float, `0.66 ms`/step) lifts
+  active-weight coverage from `13.33%` (`hard_k1`) to `99.91%` and improves deterministic
+  $\tau=0$ test accuracy from `21.45 ± 1.64%` (`hard_k1`) and `28.36 ± 2.48%` (`topk_k2`)
+  to `46.37 ± 12.28%` (exceeding `dense_soft_warmup`'s `33.32 ± 9.90%` at `267.6x` lower
+  saved autograd state); (b) in a 4-layer non-residual Dilation–Erosion Perceptron stack
+  (`DeepDEPStack`), `gumbel_k1` lifts coverage from `29.98%` to `86.15%` at `0 B` float
+  (`55,200 B` routes vs. `28,057,600 B` for `dense_soft_warmup`, `508x` smaller), but
+  depth-compounded 1-hot sampling variance limits accuracy (`17.62 ± 4.66%` vs.
+  `25.39 ± 7.37%` `hard_k1` and `36.84 ± 7.62%` `dense_soft_warmup`), whereas
+  deterministic route-sufficient `tropical_topk` (`0 B` float) reaches `55.04 ± 2.55%`
+  (`k=2`, `110,240 B`), `57.03 ± 7.03%` (`k=4`), and `62.93 ± 5.90%` (`k=8`, `440,480 B`).
+  **Evidence:** `manuscript/evidence/gumbel_route_ablation_2026-12-08.json`,
+  `scripts/route_certificates/gumbel_route_ablation.py`, `tests/test_gumbel_route.py`.
+  **Do not claim:** universal accuracy superiority of 1-sample `gumbel_k1` over
+  multi-winner `tropical_topk` in deep non-residual stacks, or measured CUDA VRAM numbers
+  from CPU runs.
 
 ## Repository identity
 
@@ -75,9 +99,9 @@ used to expand TikiTorch's claims.
 tropical and dyadic neural-network research, including operators, models,
 optimizers, auditing, serialization, and hardware paths.
 
-**Evidence:** [package metadata](https://github.com/nyuolab/tikitorch-public/blob/main/pyproject.toml), [public import
-tests](https://github.com/nyuolab/tikitorch-public/blob/main/tests/test_import.py), [architecture guide](../guide/architecture.md),
-and the [`tikitorch` package](https://github.com/nyuolab/tikitorch-public/tree/main/tikitorch/).
+**Evidence:** [package metadata](https://github.com/nyuolab/tikitorch/blob/main/pyproject.toml), [public import
+tests](https://github.com/nyuolab/tikitorch/blob/main/tests/test_import.py), [architecture guide](../guide/architecture.md),
+and the [`tikitorch` package](https://github.com/nyuolab/tikitorch/tree/main/tikitorch/).
 
 **Do not claim:** complete PyTorch compatibility; production maturity; optimized
 performance for every operator; arbitrary-model FPGA compilation; or that every
@@ -100,9 +124,9 @@ operation/dtype semantics is classified as a shift; a runtime tensor is not
 accepted merely because its observed values are powers of two. HLS reports and
 silicon checks separately validate a compiled kernel.
 
-**Evidence:** [`tikitorch.audit`](https://github.com/nyuolab/tikitorch-public/blob/main/tikitorch/audit.py), [audit
-tests](https://github.com/nyuolab/tikitorch-public/blob/main/tests/test_audit.py), [training-closure
-tests](https://github.com/nyuolab/tikitorch-public/blob/main/tests/test_dyadic_backward_closure.py), and FPGA synthesis evidence
+**Evidence:** [`tikitorch.audit`](https://github.com/nyuolab/tikitorch/blob/main/tikitorch/audit.py), [audit
+tests](https://github.com/nyuolab/tikitorch/blob/main/tests/test_audit.py), [training-closure
+tests](https://github.com/nyuolab/tikitorch/blob/main/tests/test_dyadic_backward_closure.py), and FPGA synthesis evidence
 listed below.
 
 **Required boundary language:**
@@ -145,11 +169,11 @@ and finite-unrolling rules under declared deterministic ties. At differentiable
 points this is the classical VJP. At ties it is the specified local reverse
 program, not necessarily a Clarke subgradient of the composed function.
 
-**Evidence:** [unified manuscript and proofs](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/README.md),
-[claim boundary and preserved evidence](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/research/EVIDENCE.md),
-[working implementation](https://github.com/nyuolab/tikitorch-public/tree/main/tikitorch/autodiff/), [working result
-archive](https://github.com/nyuolab/tikitorch-public/tree/main/manuscript/results/route_certificates/), and route tests currently under
-[`tests/`](https://github.com/nyuolab/tikitorch-public/tree/main/tests/).
+**Evidence:** [unified manuscript and proofs](https://github.com/nyuolab/tikitorch/blob/main/manuscript/README.md),
+[claim boundary and preserved evidence](https://github.com/nyuolab/tikitorch/blob/main/manuscript/research/EVIDENCE.md),
+[working implementation](https://github.com/nyuolab/tikitorch/tree/main/tikitorch/autodiff/), [working result
+archive](https://github.com/nyuolab/tikitorch/tree/main/manuscript/results/route_certificates/), and route tests currently under
+[`tests/`](https://github.com/nyuolab/tikitorch/tree/main/tests/).
 
 **Exactness evidence currently used by the draft:** current source-bound
 device-tape measurements are TT-ROUTE-003. The executable tests additionally
@@ -191,10 +215,10 @@ ratios are 1.69x, 2.48x, and 2.79x. Historical payload-only ratios (2.04x, 2.81x
 and 2.98x) are coding diagnostics. The independently measured current device
 payload comparison has its own record and boundary in TT-ROUTE-003.
 
-**Evidence:** [historical paper README](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/archive/route_certificates/README.md),
-[archived manuscript table](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/archive/route_certificates/main.tex), [accounting
-sensitivity](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/archive/route_certificates/supplement.tex), and [raw working
-results](https://github.com/nyuolab/tikitorch-public/tree/main/manuscript/results/route_certificates/actual_morphssm/).
+**Evidence:** [historical paper README](https://github.com/nyuolab/tikitorch/blob/main/manuscript/archive/route_certificates/README.md),
+[archived manuscript table](https://github.com/nyuolab/tikitorch/blob/main/manuscript/archive/route_certificates/main.tex), [accounting
+sensitivity](https://github.com/nyuolab/tikitorch/blob/main/manuscript/archive/route_certificates/supplement.tex), and [raw working
+results](https://github.com/nyuolab/tikitorch/tree/main/manuscript/results/route_certificates/actual_morphssm/).
 
 **Do not claim:** lower process RSS, allocator peak, accelerator peak, DRAM
 traffic, latency, energy, or generic whole-model activation memory. The small
@@ -229,9 +253,9 @@ Parameters, optimizer, loss, common cotangent, metadata and transient
 workspace are excluded. Portable framing is reported separately: 38,298,
 91,342 and 333,715 bytes. Its values differ from the historical format.
 
-**Evidence:** [current source-bound record](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/evidence/retained_state_layout_2026-09-09.json),
-[measurement/check command](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/tools/measure_retained_state.py),
-[table and boundary ledger](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/research/EVIDENCE.md).
+**Evidence:** [current source-bound record](https://github.com/nyuolab/tikitorch/blob/main/manuscript/evidence/retained_state_layout_2026-09-09.json),
+[measurement/check command](https://github.com/nyuolab/tikitorch/blob/main/manuscript/tools/measure_retained_state.py),
+[table and boundary ledger](https://github.com/nyuolab/tikitorch/blob/main/manuscript/research/EVIDENCE.md).
 The route-consistency oracle shares canonical primitives; it is not an
 independent algorithm. The record binds all library Python sources and the
 measurement script and explicitly reports a dirty worktree.
@@ -242,7 +266,7 @@ activation-free training. A byte comparison is not a full-step benchmark.
 
 **Upgrade gate:** clean independent reproduction, then five-arm same-model
 measurements and multi-seed useful-task quality/cost evidence under the
-[declared experiment protocol](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/research/PLAN.md#comparison-protocol).
+[declared experiment protocol](https://github.com/nyuolab/tikitorch/blob/main/manuscript/research/PLAN.md#comparison-protocol).
 
 ### TT-FPGA-INF-001 — Coherent multiplier-free LM inference on F2
 
@@ -254,8 +278,8 @@ measured 2.4230 held-out bits/character over 3,840 positions and matched the
 kernel-faithful C++ reference. The 62.5 MHz build closed timing with WNS
 `+0.392 ns`.
 
-**Evidence:** [result report](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/lm_shakespeare/S1_KV2_ON_SILICON.md)
-and [raw F2 log](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/lm_shakespeare/onfabric_gen/s1_kv2_f2_gen.txt).
+**Evidence:** [result report](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/lm_shakespeare/S1_KV2_ON_SILICON.md)
+and [raw F2 log](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/lm_shakespeare/onfabric_gen/s1_kv2_f2_gen.txt).
 
 **Do not claim:** on-fabric training of this quality result; competitive
 throughput; large-language-model scale; or model-generated text as a quantitative
@@ -269,8 +293,8 @@ manifest.
 **Secondary inference artifact:** the chess-scale forward kernel measured
 9.22 ms/inference (108.4 inference/s) over 4,000 F2 kicks with DSP=0 and routed
 timing closure. It is forward inference only; the corresponding training kernel
-misses timing and exceeds one SLR. See the [AFI report](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/fpga_silicon/MUZERO_CHESS_FWD_AFI.md)
-and [comparison audit](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/board_scaling/CHESS_MUZERO_COMPARISON.md).
+misses timing and exceeds one SLR. See the [AFI report](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/fpga_silicon/MUZERO_CHESS_FWD_AFI.md)
+and [comparison audit](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/board_scaling/CHESS_MUZERO_COMPARISON.md).
 
 ### TT-FPGA-TRAIN-001 — D512 fused execution with an exact observable-record match
 
@@ -283,10 +307,10 @@ archived resident accuracy, weight CRC, and first 16 predictions from a
 invocation processed 256,000 token positions in 418.3963 seconds, sustaining
 612 token/s, with persistent weight-state change.
 
-**Evidence:** [D512 verification archive](https://github.com/nyuolab/tikitorch-public/tree/main/manuscript/results/fpga_silicon/d512_verify/),
-especially [`BITEXACT`](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/fpga_silicon/d512_verify/BITEXACT),
-[`train_2000.err`](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/fpga_silicon/d512_verify/train_2000.err), and
-the [fused kernel](https://github.com/nyuolab/tikitorch-public/blob/main/tikitorch/hardware/hls/forge_kernels/forge_train_step_morph_lm.cpp).
+**Evidence:** [D512 verification archive](https://github.com/nyuolab/tikitorch/tree/main/manuscript/results/fpga_silicon/d512_verify/),
+especially [`BITEXACT`](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/fpga_silicon/d512_verify/BITEXACT),
+[`train_2000.err`](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/fpga_silicon/d512_verify/train_2000.err), and
+the [fused kernel](https://github.com/nyuolab/tikitorch/blob/main/tikitorch/hardware/hls/forge_kernels/forge_train_step_morph_lm.cpp).
 
 **Do not claim:** held-out language learning, 256,000 distinct tokens, a quality
 improvement, or a competitive accelerator result. The harness repeats one
@@ -308,8 +332,8 @@ exported fabric-trained weights at 74.13% on a freshly loaded test set. The
 0.62 percentage-point difference is unresolved pipeline variation because the
 two evaluations did not freeze identical inputs and preprocessing.
 
-**Evidence:** [result report](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/predictive_coding/ONFABRIC_TRAINING.md)
-and [raw artifacts](https://github.com/nyuolab/tikitorch-public/tree/main/manuscript/results/predictive_coding/onfabric_train/).
+**Evidence:** [result report](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/predictive_coding/ONFABRIC_TRAINING.md)
+and [raw artifacts](https://github.com/nyuolab/tikitorch/tree/main/manuscript/results/predictive_coding/onfabric_train/).
 
 **Physical wording:** the model-data path has no multiplication. Synthesis used
 one DSP block as an adder and zero DSP multipliers; therefore call this
@@ -336,7 +360,7 @@ the one-kernel measurement, aggregate throughput was 1.86x at two replicas and
 3.72x at four replicas; these are within-family scaling ratios, not accelerator
 speedups.
 
-**Evidence:** [hallmark result and provenance](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/lm_shakespeare/fig_hallmark_lm.md).
+**Evidence:** [hallmark result and provenance](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/lm_shakespeare/fig_hallmark_lm.md).
 
 **Do not claim:** 2x/4x measured scaling, perfect linearity, timing-robust
 throughput, GPU parity, iso-model speedup, or an energy win. Headline routed
@@ -358,8 +382,8 @@ credit direction. State-settling variants genuinely alter the dependency story,
 but the archived scale-fragility evidence for `settle_nudge` came from an
 implementation that ignored its configured `gamma` and used a unit step.
 Corrected-gamma scale behavior is pending rerun. Evidence: [parallelism
-audit](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/predictive_coding/PARALLELISM.md) and [depth
-study](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/pc_depth_traction/EXP_RESULTS.md).
+audit](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/predictive_coding/PARALLELISM.md) and [depth
+study](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/pc_depth_traction/EXP_RESULTS.md).
 
 ### TT-NEG-002 — Asynchrony does not yield a free depth speedup
 
@@ -367,7 +391,7 @@ The exact-gradient async round tax grows roughly with depth and inverse
 participation. This removes the prior claim of a depth-growing throughput win
 over backprop. The surviving claim is scheduling tolerance on a suitable
 substrate, not measured GPU acceleration. Evidence: [parallelism
-audit](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/predictive_coding/PARALLELISM.md).
+audit](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/predictive_coding/PARALLELISM.md).
 
 ### TT-NEG-003 — Historical language endpoints favor the dense baseline
 
@@ -380,21 +404,21 @@ does not hold for these selected endpoints. The MorphSSM run starts at
 `strict-eager-v3` full-training closure certificate. This is a negative
 historical quality result, not a matched-compute causal cost of strict closure
 or a measurement of the current device-tape implementation. The raw selected
-endpoints are [MorphSSM](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/lm_shakespeare/strictH_bpe_anneal_s9decay_6k.jsonl)
-and [dense GPT](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/lm_shakespeare/bpeA_dense.jsonl).
+endpoints are [MorphSSM](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/lm_shakespeare/strictH_bpe_anneal_s9decay_6k.jsonl)
+and [dense GPT](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/lm_shakespeare/bpeA_dense.jsonl).
 The 2.423
 bpc F2 inference model is a different character setup trained by kernel-faithful
 QAT and must not be substituted into that comparison. Evidence: [hallmark
-ledger](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/lm_shakespeare/fig_hallmark_lm.md) and the [fixed-point
-investigation](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/lm_shakespeare/S1_MULTFREE_CHARLM_WALL.md).
+ledger](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/lm_shakespeare/fig_hallmark_lm.md) and the [fixed-point
+investigation](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/lm_shakespeare/S1_MULTFREE_CHARLM_WALL.md).
 
 ### TT-NEG-004 — No present end-to-end energy win
 
 Core-rail measurements, WNS-derived estimates, and projected replicas do not
 support a board-to-board energy claim. Full-card FPGA power under a matched
 quality/workload protocol remains open. Evidence: [hallmark
-qualifications](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/lm_shakespeare/fig_hallmark_lm.md) and the [FPGA
-evidence qualifications](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/research/EVIDENCE.md).
+qualifications](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/lm_shakespeare/fig_hallmark_lm.md) and the [FPGA
+evidence qualifications](https://github.com/nyuolab/tikitorch/blob/main/manuscript/research/EVIDENCE.md).
 
 ### TT-NEG-005 — Default AdamW can amplify compiled-gradient roundoff
 
@@ -409,9 +433,9 @@ across three seeds and all three compiled paths at unchanged tolerances on the
 small CPU fixture. This is a bounded mitigation, not a repaired default, a new
 optimizer or evidence of task quality/GPU stability. Keep the failed default
 visible; do not loosen tolerances to obtain a speed ranking.
-Evidence: [optimizer diagnosis and record](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/research/EVIDENCE.md#adamw-numerical-diagnostic),
+Evidence: [optimizer diagnosis and record](https://github.com/nyuolab/tikitorch/blob/main/manuscript/research/EVIDENCE.md#adamw-numerical-diagnostic),
 [original local codebase audit](../codebase_audit_2026-09-08.md) and the
-[full-step benchmark](https://github.com/nyuolab/tikitorch-public/blob/main/scripts/route_certificates/training_benchmark.py).
+[full-step benchmark](https://github.com/nyuolab/tikitorch/blob/main/scripts/route_certificates/training_benchmark.py).
 
 ### TT-NEG-006 — Packed CPU pilot is not a speedup; native selective support is scoped
 
@@ -422,7 +446,7 @@ five fixed-order samples at one tiny shape are not task-scale speed, peak-memory
 or quality evidence. A separate two-layer momentum-SGD compiled-selective worker
 terminates with `SIGSEGV`; it is retained as a failed cell, not a denominator.
 The cause is unresolved and the one-layer selective success remains valid.
-Evidence: [checked pilot and native failure](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/research/EVIDENCE.md#current-cpu-comparator-pilot).
+Evidence: [checked pilot and native failure](https://github.com/nyuolab/tikitorch/blob/main/manuscript/research/EVIDENCE.md#current-cpu-comparator-pilot).
 
 ## Next claim gates, in order
 

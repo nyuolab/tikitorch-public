@@ -6,6 +6,27 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Stateless Philox Gumbel-Route (Perturb-and-Route) Tropical Training (2026-12-08)
+
+- **Stateless Philox-4x32-10 Gumbel-Route smoothing (`tikitorch.autodiff.route_mode`)** —
+  added `gumbel_route(tau, seed=None, *, hard_value=False)`, `set_gumbel_route`,
+  `get_gumbel_tau`, `get_gumbel_hard_value`, `GumbelRouteScheduler` (`cosine`,
+  `exponential`, `linear`), and exact vectorized `philox4x32_10` /
+  `u32_to_centered_gumbel` / `philox_gumbel_3d` primitives using 23-bit IEEE dyadic
+  midpoints and SplitMix64 per-layer sub-seeds.
+- **Native C++17 CPU & Triton CUDA Philox perturbation** — integrated register-resident
+  4-lane Philox-4x32-10 centered Gumbel perturbation directly into `_cpp_kernels.cpp`
+  (`tropical_linear_fwd` and `morph_conv1d_fwd`), `triton_backend.py`
+  (`_tropical_linear_fwd_kernel`), and all hard additive/attention/conv/top-$k$ forward
+  operators in `tikitorch.functional`, preserving **0 B floating-point activations** and
+  **0 B saved RNG noise** throughout $\tau > 0$ warmup.
+- **Mathematical verification & 5-seed bits-vs.-trainability ablation** — added
+  `tests/test_gumbel_route.py` verifying cross-backend Philox parity, forward expectation
+  $\mathrm{LSE}_\tau$ and variance $\frac{\pi^2}{6}\tau^2$, unbiased pathwise VJPs, and
+  closed-form Frobenius variance $\sum_{a,j} q_{aj}^2(1 - \|p_{aj}(\tau)\|_2^2)$; added
+  `scripts/route_certificates/gumbel_route_ablation.py` and archived 5-seed results in
+  `manuscript/evidence/gumbel_route_ablation_2026-12-08.json` and `manuscript/icml/`.
+
 ### Focused Library & Route-Sufficient Autodiff Release (2026-12-07)
 
 - **Composable route-sufficient PyTorch autodiff (`tikitorch.autodiff.route_mode`)** —

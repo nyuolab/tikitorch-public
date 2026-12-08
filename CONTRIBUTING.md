@@ -8,7 +8,7 @@ multiplier-free recipes. Contributions must keep that boundary explicit.
 ## Dev setup
 
 ```bash
-git clone https://github.com/nyuolab/tikitorch-public.git
+git clone https://github.com/nyuolab/tikitorch.git
 cd tikitorch
 python -m venv .venv
 source .venv/bin/activate      # Windows: .venv\Scripts\activate
@@ -123,7 +123,7 @@ selection, not editing historical hashes to make validation pass.
   appropriate structural, executed-path, and (when relevant) full-step tests.
 
 Keep discussions constructive. Report suspected vulnerabilities through a
-[private GitHub security advisory](https://github.com/nyuolab/tikitorch-public/security/advisories/new)
+[private GitHub security advisory](https://github.com/nyuolab/tikitorch/security/advisories/new)
 rather than in a public issue.
 
 ## License

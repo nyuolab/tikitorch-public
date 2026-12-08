@@ -52,14 +52,10 @@
     },
     {
       "id": "retained_git_history",
-      "status": "excluded_from_release",
-      "finding": "Clean orphan public-release branch (release/public) cut from the post-slimming tree; contains zero historical commits, vendor HDK RTL, design checkpoints, or Developer_CL archives.",
-      "evidence": [
-        "Created via git checkout --orphan release/public on 2026-12-07 from verified commit fa40e21.",
-        "Full historical research tree archived privately in tag v0.2.0-archive-2026-12 (not reachable from release/public).",
-        "Verified zero .sv / tikitorch/hardware/hdk / Developer_CL objects reachable from release/public."
-      ],
-      "reviewed_by": "project-owner (2026-12-07 clean orphan public release)"
+      "status": "unresolved",
+      "finding": "Internal main branch retains historical commits predating the 2026-12-07 HDK exclusion; publish externally ONLY from the clean orphan release/public branch (where this record is resolved).",
+      "evidence": [],
+      "reviewed_by": ""
     }
   ]
 }

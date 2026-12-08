@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import math
 import threading
 from typing import Any, Literal
 
@@ -37,6 +38,12 @@ from .packed_tape import PackedRouteTape, bits_for_cardinality
 
 RouteStorageMode = Literal["compact", "packed", "int64"]
 _VALID_MODES = ("compact", "packed", "int64")
+
+EULER_MASCHERONI: float = 0.5772156649015329
+_PHILOX_M0: int = 0xD2511F53
+_PHILOX_M1: int = 0xCD9E8D57
+_PHILOX_W0: int = 0x9E3779B9
+_PHILOX_W1: int = 0xBB67AE85
 
 _STATE = threading.local()
 
@@ -391,7 +398,292 @@ def measure_saved_tensors(model: torch.nn.Module | None = None):
         yield stats
 
 
+# ---------------------------------------------------------------------------
+# Stateless Philox-4x32-10 Gumbel-Route (Perturb-and-Route) training mode
+# ---------------------------------------------------------------------------
+
+
+def _splitmix64(state: int) -> tuple[int, int]:
+    """Advance a 64-bit SplitMix64 state and return ``(next_state, output_u64)``."""
+    nxt = (state + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    z = nxt
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    z = (z ^ (z >> 31)) & 0xFFFFFFFFFFFFFFFF
+    return nxt, z
+
+
+def _validate_gumbel_tau(tau: float) -> float:
+    if isinstance(tau, bool) or not isinstance(tau, (int, float)):
+        raise TypeError(f"gumbel_route tau must be a real number, got {type(tau).__name__}")
+    val = float(tau)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(f"gumbel_route tau must be finite and >= 0, got {tau!r}")
+    return val
+
+
+def get_gumbel_tau() -> float:
+    """Return the active Gumbel-Route perturbation temperature ``tau`` (0.0 = off)."""
+    return float(getattr(_STATE, "gumbel_tau", 0.0))
+
+
+def get_gumbel_hard_value() -> bool:
+    """Whether active Gumbel-Route forwards emit clean unperturbed values (straight-through)."""
+    return bool(getattr(_STATE, "gumbel_hard_value", False))
+
+
+def next_gumbel_op_seed() -> int:
+    """Draw the next deterministic 64-bit per-operator Philox seed from thread state."""
+    state = getattr(_STATE, "gumbel_state", None)
+    if state is None:
+        state = int(torch.randint(0, (1 << 63) - 1, (1,)).item())
+    nxt, out = _splitmix64(int(state))
+    _STATE.gumbel_state = nxt
+    return out
+
+
+def set_gumbel_route(
+    tau: float,
+    seed: int | None = None,
+    *,
+    hard_value: bool = False,
+) -> tuple[float, int | None, bool]:
+    """Set thread-local Gumbel-Route temperature, seed, and clean-value policy.
+
+    Returns ``(prev_tau, prev_state, prev_hard_value)`` so callers can restore prior state.
+    """
+    if not isinstance(hard_value, bool):
+        raise TypeError(f"hard_value must be a bool, got {type(hard_value).__name__}")
+    clean_tau = _validate_gumbel_tau(tau)
+    prev_tau = get_gumbel_tau()
+    prev_state = getattr(_STATE, "gumbel_state", None)
+    prev_hard = get_gumbel_hard_value()
+    _STATE.gumbel_tau = clean_tau
+    _STATE.gumbel_hard_value = hard_value if clean_tau > 0.0 else False
+    if clean_tau > 0.0:
+        if seed is None:
+            base = int(torch.randint(0, (1 << 63) - 1, (1,)).item())
+        else:
+            if isinstance(seed, bool) or not isinstance(seed, int):
+                raise TypeError(f"seed must be an integer or None, got {type(seed).__name__}")
+            base = seed & 0xFFFFFFFFFFFFFFFF
+        _STATE.gumbel_state = base
+    else:
+        _STATE.gumbel_state = None
+    return prev_tau, prev_state, prev_hard
+
+
+@contextmanager
+def gumbel_route(
+    tau: float,
+    seed: int | None = None,
+    *,
+    hard_value: bool = False,
+):
+    """Enable stateless Gumbel-Route (Perturb-and-Route) smoothing inside a forward pass.
+
+    For ``tau > 0``, hard additive operators perturb each candidate score in registers
+    by centered Gumbel noise ``± tau * (-log(-log U) - gamma_EM)`` (``+`` for max-plus,
+    ``-`` for min-plus) generated on-the-fly from a stateless counter-based Philox PRNG.
+    By the Gumbel-Max identity:
+
+    * When ``hard_value=False`` (default), the forward output includes the winning
+      perturbed score so its expectation equals the exact soft-tropical log-sum-exp
+      relaxation with variance ``(pi^2 / 6) * tau^2``.
+    * When ``hard_value=True`` (straight-through Perturb-and-Select), the winner index
+      ``r`` is still drawn from the exact ``softmax(s / tau)`` Gibbs distribution,
+      while the forward output emits the uncorrupted selected score ``s_r`` (eliminating
+      multi-layer ``+tau * log(I)`` forward shift when hardening to ``tau = 0``).
+    * Because the additive Gumbel draw has zero derivative wrt ``(x, w)``, **both**
+      modes produce the exact same unbiased local scatter-add VJP while retaining
+      **0 B floating-point activations** and **0 B saved RNG noise**.
+    """
+    prev_tau, prev_state, prev_hard = set_gumbel_route(
+        tau, seed=seed, hard_value=hard_value
+    )
+    try:
+        yield get_gumbel_tau()
+    finally:
+        _STATE.gumbel_tau = prev_tau
+        _STATE.gumbel_state = prev_state
+        _STATE.gumbel_hard_value = prev_hard
+
+
+class GumbelRouteScheduler:
+    """Anneals Gumbel-Route temperature ``tau`` across training steps.
+
+    Supports ``"cosine"``, ``"exponential"``, and ``"linear"`` schedules from
+    ``tau_start`` down to ``tau_end`` over ``total_steps`` updates, while keeping
+    saved autograd state strictly at 0 B floating-point activations throughout training.
+    """
+
+    def __init__(
+        self,
+        tau_start: float = 1.0,
+        tau_end: float = 0.05,
+        total_steps: int = 1000,
+        *,
+        schedule: Literal["cosine", "exponential", "linear"] = "cosine",
+        base_seed: int | None = None,
+        hard_value: bool = False,
+    ) -> None:
+        if not isinstance(hard_value, bool):
+            raise TypeError(f"hard_value must be a bool, got {type(hard_value).__name__}")
+        self.tau_start = _validate_gumbel_tau(tau_start)
+        self.tau_end = _validate_gumbel_tau(tau_end)
+        if self.tau_start <= 0.0 or self.tau_end < 0.0:
+            raise ValueError("tau_start must be > 0 and tau_end >= 0")
+        if total_steps <= 0:
+            raise ValueError(f"total_steps must be positive, got {total_steps!r}")
+        if schedule not in ("cosine", "exponential", "linear"):
+            raise ValueError(f"unknown schedule {schedule!r}")
+        if schedule == "exponential" and self.tau_end == 0.0:
+            raise ValueError("exponential schedule requires tau_end > 0")
+        self.total_steps = int(total_steps)
+        self.schedule = schedule
+        self.hard_value = hard_value
+        self.step_count = 0
+        self._seed_state = None if base_seed is None else (int(base_seed) & 0xFFFFFFFFFFFFFFFF)
+
+    @property
+    def tau(self) -> float:
+        progress = min(1.0, max(0.0, self.step_count / float(self.total_steps)))
+        if self.schedule == "linear":
+            return self.tau_start + (self.tau_end - self.tau_start) * progress
+        if self.schedule == "exponential":
+            ratio = self.tau_end / self.tau_start
+            return self.tau_start * (ratio ** progress)
+        # cosine
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return self.tau_end + (self.tau_start - self.tau_end) * cosine
+
+    def step(self) -> float:
+        """Advance step counter by 1 and return the new ``tau``."""
+        self.step_count += 1
+        return self.tau
+
+    @contextmanager
+    def context(self, *, advance: bool = False):
+        """Context manager activating the current ``tau`` (optionally advancing on exit)."""
+        step_seed = None
+        if self._seed_state is not None:
+            self._seed_state, step_seed = _splitmix64(self._seed_state)
+        with gumbel_route(self.tau, seed=step_seed, hard_value=self.hard_value) as active_tau:
+            yield active_tau
+        if advance:
+            self.step()
+
+
+def philox4x32_10(
+    seed: int,
+    c0: torch.Tensor,
+    c1: torch.Tensor,
+    c2: torch.Tensor,
+    c3: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Vectorized 10-round Philox-4x32 bijection matching the C++17 and Triton kernels.
+
+    Inputs ``c0..c3`` are integer tensors (broadcastable) treated as unsigned 32-bit
+    counters; returns four ``int64`` tensors holding unsigned 32-bit outputs in
+    ``[0, 2**32 - 1]``.
+    """
+    mask32 = 0xFFFFFFFF
+    x0 = c0.to(torch.int64) & mask32
+    x1 = c1.to(torch.int64) & mask32
+    x2 = c2.to(torch.int64) & mask32
+    x3 = c3.to(torch.int64) & mask32
+    k0 = int(seed) & mask32
+    k1 = (int(seed) >> 32) & mask32
+
+    for r in range(10):
+        p0 = _PHILOX_M0 * x0
+        p1 = _PHILOX_M1 * x2
+        hi0 = (p0 >> 32) & mask32
+        lo0 = p0 & mask32
+        hi1 = (p1 >> 32) & mask32
+        lo1 = p1 & mask32
+        x0 = hi1 ^ x1 ^ k0
+        x1 = lo1
+        x2 = hi0 ^ x3 ^ k1
+        x3 = lo0
+        if r < 9:
+            k0 = (k0 + _PHILOX_W0) & mask32
+            k1 = (k1 + _PHILOX_W1) & mask32
+    return x0, x1, x2, x3
+
+
+def u32_to_centered_gumbel(u32: torch.Tensor, dtype: torch.dtype = torch.float32) -> torch.Tensor:
+    """Map unsigned 32-bit integers to centered Gumbel(0, 1) variates via 23-bit midpoints.
+
+    Uses ``u = ((u32 >> 9) + 0.5) * 2^-23``, which is exact in IEEE binary32/binary64
+    and strictly bounded in ``[2^-24, 1 - 2^-24]`` (never 0 or 1).
+    """
+    work_dtype = torch.float64 if dtype == torch.float64 else torch.float32
+    u = ((u32 >> 9).to(work_dtype) + 0.5) * (1.0 / 8388608.0)
+    g = -torch.log(-torch.log(u)) - EULER_MASCHERONI
+    return g.to(dtype)
+
+
+def philox_gumbel_3d(
+    d0: int,
+    d1: int,
+    d2: int,
+    seed: int,
+    *,
+    op_tag: int = 0,
+    row_offset: int = 0,
+    col_offset: int = 0,
+    feat_offset: int = 0,
+    device: torch.device | str = "cpu",
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Generate ``(d0, d1, d2)`` centered Gumbel variates matching C++17/Triton layout.
+
+    Packs 4 consecutive ``d2`` indices per Philox-4x32-10 evaluation with counters
+    ``(row_offset + r, col_offset + o, (feat_offset + i) >> 2, op_tag)``.
+    """
+    if d0 == 0 or d1 == 0 or d2 == 0:
+        return torch.empty((d0, d1, d2), device=device, dtype=dtype)
+    q_start = feat_offset >> 2
+    q_stop = (feat_offset + d2 + 3) >> 2
+    c0 = torch.arange(row_offset, row_offset + d0, device=device, dtype=torch.int64)[:, None, None]
+    c1 = torch.arange(col_offset, col_offset + d1, device=device, dtype=torch.int64)[None, :, None]
+    c2 = torch.arange(q_start, q_stop, device=device, dtype=torch.int64)[None, None, :]
+    c3 = torch.full((1, 1, 1), int(op_tag), device=device, dtype=torch.int64)
+    r0, r1, r2, r3 = philox4x32_10(seed, c0, c1, c2, c3)
+    quads = torch.stack((r0, r1, r2, r3), dim=-1).reshape(d0, d1, (q_stop - q_start) * 4)
+    local_start = feat_offset - (q_start << 2)
+    u32 = quads[:, :, local_start:local_start + d2]
+    return u32_to_centered_gumbel(u32, dtype=dtype)
+
+
+def sample_centered_gumbel(
+    shape: tuple[int, ...],
+    seed: int,
+    *,
+    device: torch.device | str = "cpu",
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Draw deterministic centered Gumbel noise of arbitrary ``shape`` from ``seed``."""
+    numel = 1
+    for d in shape:
+        numel *= d
+    if numel == 0:
+        return torch.empty(shape, device=device, dtype=dtype)
+    n_quads = (numel + 3) >> 2
+    idx = torch.arange(n_quads, device=device, dtype=torch.int64)
+    c0 = idx & 0xFFFFFFFF
+    c1 = (idx >> 32) & 0xFFFFFFFF
+    z = torch.zeros_like(c0)
+    t = torch.full_like(c0, 2)
+    r0, r1, r2, r3 = philox4x32_10(seed, c0, c1, z, t)
+    u32 = torch.stack((r0, r1, r2, r3), dim=-1).reshape(-1)[:numel].reshape(shape)
+    return u32_to_centered_gumbel(u32, dtype=dtype)
+
+
 __all__ = [
+    "EULER_MASCHERONI",
+    "GumbelRouteScheduler",
     "RouteStorageMode",
     "RouteRecorder",
     "RecordedRoute",
@@ -399,6 +691,15 @@ __all__ = [
     "get_route_storage",
     "set_route_storage",
     "route_storage",
+    "get_gumbel_tau",
+    "get_gumbel_hard_value",
+    "set_gumbel_route",
+    "gumbel_route",
+    "next_gumbel_op_seed",
+    "philox4x32_10",
+    "u32_to_centered_gumbel",
+    "philox_gumbel_3d",
+    "sample_centered_gumbel",
     "encode_route",
     "decode_route",
     "encode_signed_route",

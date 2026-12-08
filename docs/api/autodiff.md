@@ -34,6 +34,19 @@ with tt.autodiff.record_routes("packed") as recorder, tt.autodiff.measure_saved_
 print(mem["float_activation_bytes"], mem["route_bytes"], recorder.summary())
 ```
 
+## Stateless Gumbel-Route (Perturb-and-Route) smoothing
+
+Use `gumbel_route(tau, seed=None, *, hard_value=False)` or `GumbelRouteScheduler` to
+perturb additive candidate reductions in registers via stateless 10-round Philox-4x32
+centered Gumbel noise during training warmup while keeping retained autograd state at
+**0 B floating-point activations** and **0 B saved RNG noise**:
+
+```python
+with tt.autodiff.route_storage("packed"), tt.autodiff.gumbel_route(tau=0.4, seed=0):
+    out = model(x)
+    out.sum().backward()
+```
+
 ## Explicit route tapes and portable certificates
 
 `DeviceRouteTape` keeps per-field packed byte tensors on the execution device;

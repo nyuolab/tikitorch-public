@@ -55,7 +55,7 @@ It verifies the frozen archive now under `manuscript/results/`, not permission
 to redistribute it. Library source archives and wheels exclude `manuscript/`
 (including the archived drafts), `scripts/` and `tests/`; use a Git checkout for the full development
 and research workflow. See the
-[artifact policy](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/research/EVIDENCE.md#artifact-preservation-and-layout).
+[artifact policy](https://github.com/nyuolab/tikitorch/blob/main/manuscript/research/EVIDENCE.md#artifact-preservation-and-layout).
 The former root `papers/` directory is gone; its packaging exclusion remains
 as a guard against accidental reintroduction.
 After building, verify actual archive contents (also enforced in package CI):
@@ -80,7 +80,7 @@ wrappers and records the separate retained-history review. Local evidence establ
 adaptation, not distribution permission: the MuZero header identifies the HDK
 `unused_ddr_template`; the PC header identifies verbatim reuse of that wiring;
 the other wrappers retain related DDR structures. The historical
-[`VENDOR_SNAPSHOT_MANIFEST.tsv`](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/results/fpga_silicon/ddr_arch/VENDOR_SNAPSHOT_MANIFEST.tsv)
+[`VENDOR_SNAPSHOT_MANIFEST.tsv`](https://github.com/nyuolab/tikitorch/blob/main/manuscript/results/fpga_silicon/ddr_arch/VENDOR_SNAPSHOT_MANIFEST.tsv)
 identifies the captured template blob but does **not** establish an upstream commit,
 complete chain of rights, or license compatibility. No source has been relicensed
 or independently rewritten by this release-preparation change.

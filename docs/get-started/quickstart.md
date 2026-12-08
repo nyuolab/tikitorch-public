@@ -67,7 +67,7 @@ print(report["inference_closed"], tape.nbytes, replayed_dx)
 ```
 
 The complete deterministic example is
-[`examples/closure_workflow.py`](https://github.com/nyuolab/tikitorch-public/blob/main/examples/closure_workflow.py).
+[`examples/closure_workflow.py`](https://github.com/nyuolab/tikitorch/blob/main/examples/closure_workflow.py).
 This is an operator-scoped certificate for the supplied output cotangent, not a claim
 about arbitrary PyTorch graphs or physical hardware.
 

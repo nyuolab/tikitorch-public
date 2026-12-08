@@ -28,6 +28,7 @@ def test_research_has_clean_manuscript_workspace():
         "tools/measure_retained_state.py",
         "evidence/review_pdf.json",
         "evidence/composable_cpu_benchmark_2026-12-07.json",
+        "evidence/gumbel_route_ablation_2026-12-08.json",
     ):
         assert (PAPER / name).is_file(), f"missing manuscript file: {name}"
     assert (PAPER / "results" / "route_certificates").is_dir()

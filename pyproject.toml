@@ -63,12 +63,12 @@ vision = ["torchvision"]
 build = ["build>=1.2", "twine>=5.0"]
 
 [project.urls]
-Homepage = "https://github.com/nyuolab/tikitorch-public"
-Repository = "https://github.com/nyuolab/tikitorch-public"
-Issues = "https://github.com/nyuolab/tikitorch-public/issues"
-Documentation = "https://github.com/nyuolab/tikitorch-public/tree/main/docs"
-Changelog = "https://github.com/nyuolab/tikitorch-public/blob/main/CHANGELOG.md"
-FPGA-Source-Guide = "https://github.com/nyuolab/tikitorch-public/blob/main/tikitorch/hardware/BUILD_GUIDE.md"
+Homepage = "https://github.com/nyuolab/tikitorch"
+Repository = "https://github.com/nyuolab/tikitorch"
+Issues = "https://github.com/nyuolab/tikitorch/issues"
+Documentation = "https://github.com/nyuolab/tikitorch/tree/main/docs"
+Changelog = "https://github.com/nyuolab/tikitorch/blob/main/CHANGELOG.md"
+FPGA-Source-Guide = "https://github.com/nyuolab/tikitorch/blob/main/tikitorch/hardware/BUILD_GUIDE.md"
 
 [project.scripts]
 # Run the model's registered software closure checks from the shell. This is not a

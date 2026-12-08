@@ -68,11 +68,13 @@ def _cache_dir() -> Path:
 def _configure_signatures(lib: ctypes.CDLL) -> None:
     vp = ctypes.c_void_p
     i64 = ctypes.c_int64
+    u64 = ctypes.c_uint64
     i32 = ctypes.c_int
+    f64 = ctypes.c_double
 
     for suffix in ("f32", "f64"):
         getattr(lib, f"tt_tropical_linear_fwd_{suffix}").argtypes = [
-            vp, vp, vp, vp, i32, i64, i64, i64, i32, i32
+            vp, vp, vp, vp, i32, i64, i64, i64, i32, i32, f64, u64, i32
         ]
         getattr(lib, f"tt_tropical_linear_fwd_{suffix}").restype = None
 
@@ -82,7 +84,7 @@ def _configure_signatures(lib: ctypes.CDLL) -> None:
         getattr(lib, f"tt_tropical_linear_bwd_{suffix}").restype = None
 
         getattr(lib, f"tt_morph_conv1d_fwd_{suffix}").argtypes = [
-            vp, vp, vp, vp, vp, i32, i64, i64, i64, i64, i64, i32, i32
+            vp, vp, vp, vp, vp, i32, i64, i64, i64, i64, i64, i32, i32, f64, u64, i32
         ]
         getattr(lib, f"tt_morph_conv1d_fwd_{suffix}").restype = None
 
@@ -201,6 +203,9 @@ def cpp_tropical_linear_forward(
     *,
     largest: bool,
     route_dtype: torch.dtype = torch.int64,
+    gumbel_tau: float = 0.0,
+    gumbel_seed: int = 0,
+    gumbel_hard_value: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Fused zero-3D-temp tropical linear forward emitting ``(out, route)``."""
     lib = load_cpp_library()
@@ -227,6 +232,9 @@ def cpp_tropical_linear_forward(
         in_features,
         1 if largest else 0,
         torch.get_num_threads(),
+        float(gumbel_tau),
+        int(gumbel_seed) & 0xFFFFFFFFFFFFFFFF,
+        1 if gumbel_hard_value else 0,
     )
     return out.reshape(output_shape), route.reshape(output_shape)
 
@@ -289,6 +297,9 @@ def cpp_morph_conv1d_forward(
     dilation: int,
     largest: bool,
     route_dtype: torch.dtype = torch.uint8,
+    gumbel_tau: float = 0.0,
+    gumbel_seed: int = 0,
+    gumbel_hard_value: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Fused zero-4D-temp depthwise causal 1D morphological convolution forward."""
     lib = load_cpp_library()
@@ -311,6 +322,9 @@ def cpp_morph_conv1d_forward(
         B, C, L, K, int(dilation),
         1 if largest else 0,
         torch.get_num_threads(),
+        float(gumbel_tau),
+        int(gumbel_seed) & 0xFFFFFFFFFFFFFFFF,
+        1 if gumbel_hard_value else 0,
     )
     return out, route
 

@@ -66,28 +66,29 @@
 \newcommand{\code}[1]{{\small\ttfamily #1}}
 \newcommand{\codesm}[1]{{\scriptsize\ttfamily #1}}
 \def\UrlBreaks{\do\/\do-\do_\do.\do=\do?\do&\do\%\do0\do1\do2\do3\do4\do5\do6\do7\do8\do9\do a\do b\do c\do d\do e\do f\do g\do h\do i\do j\do k\do l\do m\do n\do o\do p\do q\do r\do s\do t\do u\do v\do w\do x\do y\do z\do A\do B\do C\do D\do E\do F\do G\do H\do I\do J\do K\do L\do M\do N\do O\do P\do Q\do R\do S\do T\do U\do V\do W\do X\do Y\do Z}
-\setlist[itemize]{leftmargin=1.3em,itemsep=2pt,topsep=3pt}
-\setlist[enumerate]{leftmargin=1.5em,itemsep=2pt,topsep=3pt}
+\setlist[itemize]{leftmargin=1.2em,itemsep=1pt,topsep=2pt,parsep=0pt}
+\setlist[enumerate]{leftmargin=1.4em,itemsep=1pt,topsep=2pt,parsep=0pt}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+\setlength{\dblfloatsep}{6pt plus 2pt minus 2pt}
 \sloppy
 
 \begin{document}
 
 \twocolumn[{
 \begin{center}
-\rule{\textwidth}{1.5pt}\\[6pt]
-{\Large\bfseries TikiTorch: Composable Route-Sufficient Automatic Differentiation\\[2pt]
-for Tropical Deep Learning}\\[6pt]
-\rule{\textwidth}{0.75pt}\\[8pt]
-{\normalsize\bfseries Anonymous Authors}\\[3pt]
-{\small Code and Reproducibility Artifact: \url{https://github.com/nyuolab/tikitorch-public}}\\[6pt]
+\rule{\textwidth}{1.5pt}\\[4pt]
+{\Large\bfseries TikiTorch: Composable Route-Sufficient Automatic Differentiation for Tropical Deep Learning}\\[4pt]
+\rule{\textwidth}{0.75pt}\\[5pt]
+{\normalsize\bfseries Anonymous Authors}\quad {\small(\url{https://github.com/nyuolab/tikitorch-public})}\\[3pt]
 \end{center}
-\vspace{2pt}
 \begin{quote}
 \small
 \textbf{Abstract.}\quad
-Reverse-mode automatic differentiation typically retains floating-point forward activations throughout a computation graph because dense parameter gradients ($\bar{W}=q x^\top$) depend on primal input values. In additive tropical (max-plus and min-plus) layers, $y_j = \max_i(x_i + w_{ji})$, each output locally selects a single additive candidate: once the discrete winner index $r_j \in \{0,\dots,I-1\}$ is known, \emph{both} input and parameter vector--Jacobian products are determined solely by routing and accumulating the incoming cotangent $q$, requiring zero retained forward activation values. Despite this structural advantage, naive implementations in standard autodiff frameworks materialize $O(B\cdot O\cdot I)$ candidate tensors on the tape or store uncompressed 64-bit winner indices---doubling memory relative to FP32 activations. We formalize \emph{composable route-sufficient reverse-mode differentiation}, prove its exact composition across arbitrary finite DAGs (including residuals, fan-out, and shared parameters), delimit its coding bounds and nonsmooth tie semantics, and implement it in \ttorch{}, an open-source PyTorch library. Across all core hard operators---additive linear projections, top-$k$ heads, causal 1D and 2D morphological convolutions, dyadic normalizations, pooling, piecewise activations, and tropical attention---\ttorch{} retains \textbf{0\,B of floating-point activations} under ordinary \code{loss.backward()}, storing discrete routes in minimal-width integer (\code{compact}) or on-device bit-packed (\code{packed}) tensors. A zero-dependency C++17 CPU backend eliminates 3D/4D candidate materialization and accelerates micro-kernels by $12.4$--$87.3\times$, complemented by an SRAM-tiled Triton CUDA backend and a fail-closed three-level arithmetic closure auditor. Across four model families (\code{MorphSSM}, \code{TropicalMLP}, \code{TropicalCNN}, and \code{TropicalTransformer}) on CPU, \ttorch{} reduces saved autograd state by \textbf{7.7--17.3$\times$} relative to 64-bit routes (and \textbf{2.04--2.98$\times$} against analytical FP32 layer/embedding checkpoint boundaries on \code{MorphSSM}) while accelerating full training steps by \textbf{3.4--4.6$\times$} over PyTorch eager execution.
+Reverse-mode automatic differentiation typically retains floating-point forward activations because dense parameter gradients ($\bar{W}=q x^\top$) depend on primal inputs. In additive tropical (max-plus/min-plus) layers, $y_j = \max_i(x_i + w_{ji})$, each output locally selects one additive candidate: once the discrete winner index $r_j \in \{0,\dots,I-1\}$ is known, \emph{both} input and parameter vector--Jacobian products reduce to scatter-add routing of the incoming cotangent $q$, requiring zero retained forward activation values. Yet naive implementations in standard autodiff frameworks materialize $O(B\cdot O\cdot I)$ candidate tensors on the tape or store 64-bit indices---doubling memory over FP32 activations. We formalize \emph{composable route-sufficient reverse-mode differentiation}, prove exact composition across arbitrary finite DAGs, delimit coding bounds and nonsmooth tie semantics, and implement it in \ttorch{}, an open-source PyTorch library. Across all core hard operators---additive projections, top-$k$ heads, causal 1D/2D morphological convolutions, dyadic normalizations, pooling, activations, and tropical attention---\ttorch{} retains \textbf{0\,B of floating-point activations} under \code{loss.backward()} using minimal-width integer (\code{compact}) or on-device bit-packed (\code{packed}) routes. A zero-dependency C++17 CPU backend accelerates micro-kernels by $12.4$--$87.3\times$ (and full multi-architecture steps by \textbf{3.4--4.6$\times$} with \textbf{7.7--17.3$\times$} route compression), paired with an SRAM-tiled Triton CUDA backend and fail-closed arithmetic closure auditing. Finally, a stateless Philox \emph{Gumbel-Route} perturbation mode yields exact soft-tropical forward expectations and unbiased $0$\,B-float pathwise VJPs, lifting active-weight coverage from $13\%$ to $99.9\%$ and more than doubling hard ($\tau{=}0$) test accuracy ($21.5\%\to 46.4\%$, 5 seeds) on dead-prototype hyperbox classifiers while revealing a sharp depth-variance crossover with multi-winner \code{tropical\_topk} in deep non-residual stacks.
 \end{quote}
-\vspace{6pt}
+\vspace{3pt}
 }]
 
 \section{Introduction}
@@ -108,29 +109,29 @@ Turning this observation into a practical PyTorch training system exposes a seve
 
 We present \ttorch{}, a modular, PyTorch-native \citep{paszke2019pytorch} library and mathematical framework for composable route-sufficient tropical autodiff. Our contributions are fourfold:
 \begin{enumerate}
-  \item \textbf{Formal compositional route-sufficiency (Section~\ref{sec:theory}).} We define trace- and route-sufficient reverse programs, prove exact composition over arbitrary finite DAGs (handling residuals, fan-out, shared parameters, and finite recurrent unrollings), derive the information-theoretic crossover $O\lceil\log_2 I\rceil < Ip$ against $p$-bit activations, and characterize exact first-index tie rules, conservative-field boundaries \citep{bolte2020model}, and adaptive-optimizer $\epsilon$-sensitivity.
-  \item \textbf{Composable activation-free PyTorch autograd (Section~\ref{sec:system}).} Through a thread-local \code{route\_storage} context (\code{"compact"}, \code{"packed"}, \code{"int64"}), \code{record\_routes}, and live \code{measure\_saved\_tensors} hooks, every core hard operator in \ttorch{} retains \textbf{0\,B of floating-point activations} across arbitrary PyTorch models and losses.
-  \item \textbf{Native C++17 CPU and SRAM-tiled Triton CUDA kernels (Section~\ref{sec:backends}).} A zero-dependency, ABI-independent C++17 CPU backend eliminates 3D/4D candidate materialization, executes lock-free multi-threaded backward scatter-adds directly from compact routes, and performs single-pass 64-bit bit-packing ($12.4$--$87.3\times$ micro-kernel speedups), paired with an optional SRAM-tiled Triton CUDA backend and a fail-closed three-level arithmetic closure auditor (\code{tikitorch.audit}).
-  \item \textbf{Reproducible multi-architecture evaluation (Section~\ref{sec:eval}).} Across \code{MorphSSM}, \code{TropicalMLP}, \code{TropicalCNN}, and \code{TropicalTransformer} on CPU, \ttorch{} achieves $0$\,B retained float activations, $7.7$--$17.3\times$ route compression over \code{int64} ($2.04$--$2.98\times$ over analytical FP32 layer/embedding checkpoint boundaries on \code{MorphSSM}), and $3.4$--$4.6\times$ full-step speedups over PyTorch eager execution, with $<10\%$ overhead for bit-packing.
+  \item \textbf{Formal compositional route-sufficiency and stateless Gumbel-Route theory (Section~\ref{sec:theory}).} We define trace- and route-sufficient reverse programs, prove exact composition over arbitrary finite DAGs, derive the coding crossover $O\lceil\log_2 I\rceil < Ip$, and prove that \emph{stateless Gumbel-Route} perturbation yields exact soft-tropical forward expectations and unbiased route-only local VJPs with closed-form Frobenius variance $\sum_{a,j} q_{aj}^2(1-\|p_{aj}(\tau)\|_2^2)$ while retaining \textbf{0\,B float activations and 0\,B RNG state}.
+  \item \textbf{Composable activation-free PyTorch autograd (Section~\ref{sec:system}).} Through thread-local \code{route\_storage} (\code{"compact"}, \code{"packed"}, \code{"int64"}) and \code{gumbel\_route} contexts, \code{record\_routes}, and live \code{measure\_saved\_tensors} hooks, every core hard operator in \ttorch{} retains \textbf{0\,B of floating-point activations} across arbitrary PyTorch models and losses.
+  \item \textbf{Native C++17 CPU and SRAM-tiled Triton CUDA kernels (Section~\ref{sec:backends}).} A zero-dependency, ABI-independent C++17 CPU backend eliminates 3D/4D candidate materialization, fuses 10-round counter-based Philox Gumbel perturbation \citep{salmon2011parallel} in registers, executes lock-free multi-threaded backward scatter-adds, and performs single-pass 64-bit bit-packing ($12.4$--$87.3\times$ micro-kernel speedups), paired with an SRAM-tiled Triton CUDA backend and a fail-closed arithmetic closure auditor (\code{tikitorch.audit}).
+  \item \textbf{Reproducible systems and bits-vs.-trainability evaluation (Section~\ref{sec:eval}).} Across \code{MorphSSM}, \code{TropicalMLP}, \code{TropicalCNN}, and \code{TropicalTransformer} on CPU, \ttorch{} achieves $0$\,B retained float activations, $7.7$--$17.3\times$ route compression over \code{int64}, and $3.4$--$4.6\times$ full-step speedups over PyTorch eager execution, complemented by a five-seed bits-vs.-trainability ablation comparing deterministic \code{argmax}, 1-winner Gumbel-Route, \code{tropical\_topk} ($k\in\{2,4,8\}$), and dense \code{logsumexp} warmup.
 \end{enumerate}
 
 \begin{figure*}[t]
 \centering
 \begin{tikzpicture}[>=Latex, every node/.style={font=\footnotesize},
-  box/.style={draw,rounded corners=2pt,align=center,minimum height=9mm,text width=32mm,fill=white}]
+  box/.style={draw,rounded corners=2pt,align=center,minimum height=7.2mm,text width=32mm,fill=white}]
   \node[box] (forward) at (0,0) {Tiled additive candidates\\$y=\operatorname{ext}_i(x_i+\sigma w_{ji})$};
   \node[box] (boundary) at (4.8,0) {Task readout\\and standard loss $\mathcal{L}$};
-  \node[box] (update) at (9.6,-1.6) {Ordinary optimizer\\(SGD, AdamW, SignSGD)};
-  \node[box,fill=blue!6] (tape) at (0,-1.6) {Compact / bit-packed\\discrete routes (0\,B float)};
-  \node[box,fill=blue!6] (reverse) at (4.8,-1.6) {Lock-free scatter-add\\route VJP ($\bar{x},\bar{W},\bar{b}$)};
+  \node[box] (update) at (9.6,-1.35) {Ordinary optimizer\\(SGD, AdamW, SignSGD)};
+  \node[box,fill=blue!6] (tape) at (0,-1.35) {Compact / bit-packed\\discrete routes (0\,B float)};
+  \node[box,fill=blue!6] (reverse) at (4.8,-1.35) {Lock-free scatter-add\\route VJP ($\bar{x},\bar{W},\bar{b}$)};
   \draw[->,thick] (forward) -- node[above,font=\scriptsize] {outputs $y$} (boundary);
-  \draw[->,thick] (forward) -- node[left,font=\scriptsize,align=right] {winners $r$\\+ aux bits} (tape);
+  \draw[->,thick] (forward) -- node[left,font=\scriptsize,align=right] {winners $r$} (tape);
   \draw[->,thick] (tape) -- node[above,font=\scriptsize] {decode} (reverse);
   \draw[->,thick] (boundary) -- node[right,font=\scriptsize] {cotangent $q$} (reverse);
   \draw[->,thick] (reverse) -- node[above,font=\scriptsize] {gradients} (update);
 \end{tikzpicture}
-\vspace{-4pt}
-\caption{Composable route-sufficient training in \ttorch{}. The forward pass evaluates additive candidates in tiled registers/SRAM without materializing 3D/4D tensors and saves only compact integer or bit-packed discrete routes (shaded) onto the PyTorch autograd graph. Ordinary task losses and optimizers interoperate seamlessly at explicit boundaries.}
+\vspace{-6pt}
+\caption{Composable route-sufficient training in \ttorch{}. Forward reductions tile candidates (and optional Philox Gumbel noise) in registers/SRAM without 3D/4D materialization, saving only compact or bit-packed discrete routes onto the PyTorch autograd graph.}
 \label{fig:overview}
 \end{figure*}
 
@@ -146,14 +147,14 @@ The max-plus semiring $(\R\cup\{-\infty\}, \max, +)$ and its dual min-plus semir
 
 A distinct line of work studies the \emph{tropical geometry of conventional ReLU networks}: \citet{zhang2018tropical} proved that feedforward ReLU networks compute tropical rational functions whose linear-region counts are governed by Newton polytopes. Importantly, this geometric equivalence does \emph{not} convert dense multiplicative layers into additive route-sufficient parameterizations during backpropagation; dense ReLU networks still require input activations for $\bar{W} = q x^\top$.
 
-Closer to our backward mechanics, \citet{groenendijk2023geometric} developed \emph{geometric back-propagation} in morphological networks, exploiting active probe correspondences to route gradients through winning pixels and structuring-element offsets. While our work shares the local correspondence structure of morphological extrema, \ttorch{} formalizes a \emph{compositional selected-VJP contract} inside standard PyTorch autograd across arbitrary DAGs, covering linear maps, top-$k$ heads, 1D/2D convolutions, dyadic normalizations, pooling, and attention with bit-packed storage and native tiled kernels. Recently, \citet{fotopoulos2025training} analyzed the expressivity and sparse-gradient optimization obstacles of deep morphological networks, highlighting why architectural mechanisms (residuals, max/min mixing, and soft-to-hard temperature schedules) must be studied alongside derivative representation---a separation \ttorch{} explicitly enforces rather than conflating route sufficiency with universal trainability.
+Closer to our backward mechanics, \citet{groenendijk2023geometric} developed \emph{geometric back-propagation} in morphological networks, exploiting active probe correspondences to route gradients through winning pixels and structuring-element offsets. While our work shares the local correspondence structure of morphological extrema, \ttorch{} formalizes a \emph{compositional selected-VJP contract} inside standard PyTorch autograd across arbitrary DAGs, covering linear maps, top-$k$ heads, 1D/2D convolutions, dyadic normalizations, pooling, and projective tropical attention \citep{hashemi2025tropical} with bit-packed storage and native tiled kernels. Recently, \citet{hashemi2025tropical} demonstrated strong out-of-distribution algorithmic reasoning using Hilbert-projective Tropical Attention (whose dense $O(B H T^2 D)$ tensor materialization is a natural target for SRAM-tiled route sufficiency), while \citet{fotopoulos2025training} analyzed the expressivity and sparse-gradient optimization obstacles of deep morphological stacks. To address dead-unit starvation without sacrificing $0$\,B float-activation retention, we draw on Perturb-and-MAP \citep{papandreou2011perturb}, Gumbel-Softmax/Concrete relaxations \citep{jang2017categorical,maddison2017concrete}, and Gumbel-Top-$k$ sampling \citep{kool2019stochastic}, replacing materialized dense \code{logsumexp} warmups with \emph{stateless register-resident Philox Gumbel-Route perturbation} \citep{salmon2011parallel}.
 
 \subsection{Activation-Memory Reduction in Reverse-Mode AD}
 \label{sec:rel-mem}
 
 Reducing backward state is a classical problem in algorithmic differentiation \citep{giering1998recipes}. Optimal and sublinear checkpointing schedules---\textsc{Revolve} \citep{griewank2000revolve}, gradient checkpointing \citep{chen2016sublinear}, and ILP-based rematerialization in \textsc{Checkmate} \citep{jain2020checkmate}---discard intermediate activations and recompute forward segments during backward. Reversible architectures \citep{gomez2017reversible} avoid saving activations by requiring invertible layer pairs. Both paradigms preserve conventional dense layers at the cost of extra forward FLOPs or architectural invertibility constraints; route sufficiency instead eliminates activation storage locally without recomputing covered layers, and composes cleanly with checkpointing at non-tropical boundaries.
 
-Operator-specific encoding of backward state also has strong precedent. Pooling switches \citep{zeiler2014visualizing} retain max-pool winner indices, and \textsc{Gist} \citep{jain2018gist} exploits operator-specific lossless and lossy encodings (such as 1-bit ReLU masks) to shrink feature-map footprints. More recently, \textsc{GACT} \citep{liu2022gact} and \textsc{Few-Bit Backward} \citep{novikov2023fewbit} quantize activations or pointwise derivative tables across generic architectures, trading exactness for lower memory via unbiased stochastic estimators. By contrast, additive tropical layers extend \emph{exact, lossless} discrete encoding from parameterless nonlinearities (ReLU, max-pool) to \emph{parameterized linear, convolutional, and attention transformations}. Finally, \textsc{FlashAttention} \citep{dao2022flashattention} demonstrates that IO-aware SRAM tiling turns algorithmic structure into real speed and memory gains; our C++17 register-tiled and Triton SRAM-tiled kernels apply the same zero-materialization principle to additive candidate reductions.
+Operator-specific encoding of backward state also has strong precedent: pooling switches \citep{zeiler2014visualizing} retain max-pool indices, \textsc{Gist} \citep{jain2018gist} encodes 1-bit ReLU masks, and \textsc{GACT} \citep{liu2022gact} and \textsc{Few-Bit Backward} \citep{novikov2023fewbit} stochastically quantize continuous activations or derivative tables across generic networks. Additive tropical layers instead extend \emph{exact, lossless} discrete encoding from parameterless nonlinearities to \emph{parameterized linear, convolutional, and attention maps}. Like IO-aware tiling in \textsc{FlashAttention} \citep{dao2022flashattention}, our C++17 register-tiled and Triton SRAM-tiled kernels avoid materializing intermediate candidate tensors.
 
 \subsection{Nonsmooth Automatic Differentiation}
 \label{sec:rel-nonsmooth}
@@ -163,7 +164,7 @@ Hard extrema ($\max$, $\min$, top-$k$) are piecewise affine and nonsmooth at can
 \subsection{Multiplication-Free and Low-Bit Training}
 \label{sec:rel-multfree}
 
-Additive tropical arithmetic naturally intersects multiplication-free deep learning. \textsc{AdderNet} \citep{addernet} replaces convolutions with $\ell_1$ distances, \textsc{DeepShift} \citep{deepShift} and \textsc{ShiftAddNet} \citep{shiftaddnet} combine bit-shifts and additions, and \citet{liu2023multfree} explore ultra-low-precision multiplication-free training. Notably, \citet{kosson2023multiplicationfree} achieve complete multiplication-free transformer training via piecewise-affine bit-level arithmetic approximations across forward, backward, and optimizer updates; we explicitly credit their work as prior art establishing end-to-end multiplication-free training. At larger language-modeling scales, \textsc{BitNet} b1.58 \citep{ma2024bitnet,ma2025bitnet} and \textsc{MatMul}-free LMs \citep{zhu2024matmulfree} demonstrate competitive ternary/addition-dominated scaling, while \textsc{FINN} \citep{umuroglu2017finn} targets binarized FPGA inference. Crucially, eliminating multiplications in a layer does \emph{not} imply route-only backward state (e.g., $\ell_1$-adder backward still depends on dense pairwise sign matrices $\operatorname{sgn}(x_i - w_{ji})$, not a single winner index), nor does ternary matmul audit auxiliary ops in a full training step. \ttorch{} separates these concerns cleanly: route-sufficient autodiff works with any standard PyTorch loss and optimizer (\textsc{AdamW} \citep{loshchilov2019adamw}, \textsc{signSGD} \citep{bernstein2018signsgd}), while an independent fail-closed auditor verifies multiplier-free closure for restricted-arithmetic recipes.
+Additive tropical arithmetic intersects multiplication-free deep learning: \textsc{AdderNet} \citep{addernet} uses $\ell_1$ distances, \textsc{DeepShift} \citep{deepShift} and \textsc{ShiftAddNet} \citep{shiftaddnet} combine shifts and additions, \citet{liu2023multfree} study low-precision multiplication-free training, and \citet{kosson2023multiplicationfree} achieve end-to-end multiplication-free transformer training via piecewise-affine operations. At language-model scales, \textsc{BitNet} b1.58 \citep{ma2024bitnet,ma2025bitnet} and \textsc{MatMul}-free LMs \citep{zhu2024matmulfree} demonstrate ternary/addition-dominated scaling, while \textsc{FINN} \citep{umuroglu2017finn} targets binarized FPGA inference. Crucially, eliminating multiplications does \emph{not} imply route-only backward state (e.g., $\ell_1$-adder backward depends on dense sign matrices $\operatorname{sgn}(x_i - w_{ji})$). \ttorch{} separates these axes: route-sufficient autodiff works with any loss and optimizer (\textsc{AdamW} \citep{loshchilov2019adamw}, \textsc{signSGD} \citep{bernstein2018signsgd}), while a fail-closed auditor verifies multiplier-free closure when desired.
 
 \begin{table*}[t]
 \centering
@@ -190,7 +191,7 @@ Mult-Free / BitNet \citep{kosson2023multiplicationfree,ma2024bitnet} & Approx./E
 \section{Route-Sufficient Reverse-Mode Differentiation}
 \label{sec:theory}
 
-We now state the mathematical conditions under which discrete routes suffice for both input and parameter backpropagation, establish exact graph composition, and delimit storage bounds and numerical subtleties. Complete proofs and counterexamples are provided in the accompanying technical report (\code{manuscript/TikiTorch.pdf}).
+We now state the mathematical conditions under which discrete routes suffice for both input and parameter backpropagation, establish exact graph composition, delimit storage bounds and tie semantics, and prove unbiasedness and closed-form variance for stateless Gumbel-Route smoothing. Full proofs appear in Appendix~\ref{app:proofs} (and extended counterexamples in \code{manuscript/TikiTorch.pdf}).
 
 \subsection{Why Additive Selection Eliminates Parameter Activations}
 \label{sec:additive-vs-dense}
@@ -256,6 +257,34 @@ When multiple candidates attain the exact extremum, \ttorch{} enforces a determi
 
 Even when routes match identically across implementations, finite-precision floating-point reduction orders (e.g., eager vs.\ compiled mean reductions in normalization) can introduce tiny $O(10^{-8})$ gradient differences. Near structurally zero-gradient directions, adaptive optimizers such as \textsc{AdamW} \citep{loshchilov2019adamw} evaluate $\Delta\theta = -\eta\, g / (|g| + \epsilon)$ on the first step from zero moments: default $\epsilon = 10^{-8}$ can amplify an $O(10^{-8})$ rounding residual into a learning-rate-sized step. We therefore separate route identity, single-step gradient tolerance, and multi-step optimizer trajectory equivalence in our evaluation (Section~\ref{sec:adamw-diag}).
 
+\subsection{Stateless Gumbel-Route Smoothing}
+\label{sec:gumbel-theory}
+
+Deterministic hard routing ($k{=}1, \tau{=}0$) sends gradients exclusively to current winners, which can starve non-winning coordinates in deep stacks \citep{fotopoulos2025training}. Standard soft-tropical warmups ($\tau\log\sum_i \exp(s_{aj,i}/\tau)$) restore dense gradients at the cost of materializing and saving $O(NOI)$ floating-point weights—destroying route sufficiency exactly during training.
+
+We resolve this tension via \emph{stateless Gumbel-Route} (Perturb-and-Route) training. For candidate score $s_{aj,i} = x_{ai} + \sigma w_{ji}$, sign $s_{\mathrm{ext}} = +1$ for $\max$ ($-1$ for $\min$), and $\tau > 0$, let $U_{aji} \stackrel{\text{i.i.d.}}{\sim} \mathrm{Uniform}(0,1)$ and define centered Gumbel noise $\tilde{\varepsilon}_{aji} = -\log(-\log U_{aji}) - \gamma_{\mathrm{EM}}$ ($\gamma_{\mathrm{EM}} \approx 0.5772$, so $\mathbb{E}[\tilde{\varepsilon}_{aji}] = 0$). Evaluating $\tilde{y}_{aj}^{(\tau)} = \operatorname{ext}_i(s_{aj,i} + s_{\mathrm{ext}}\tau\tilde{\varepsilon}_{aji}) + b_j$ in registers with stateless counter-based Philox PRNG draws \citep{salmon2011parallel} requires saving \emph{neither} $x$ \emph{nor} $\tilde{\varepsilon}$: only the discrete winner $r_{aj}^{(\tau)}$ is stored.
+
+\begin{proposition}[Gumbel-Route unbiasedness and closed-form variance]
+\label{prop:gumbel}
+For any $(x,w,b)$ and $\tau > 0$, ties in $s_{aj,i} + s_{\mathrm{ext}}\tau\tilde{\varepsilon}_{aji}$ have Lebesgue measure zero, $r_{aj}^{(\tau)}$ follows the Gibbs distribution $p_{aj,i}(\tau) = \operatorname{softmax}_i(s_{\mathrm{ext}} s_{aj}/\tau)$, and:
+\begin{enumerate}
+  \item \textbf{Exact soft-tropical forward mean:} $\mathbb{E}[\tilde{y}_{aj}^{(\tau)}] = s_{\mathrm{ext}}\tau\log\sum_{i=0}^{I-1}\exp(s_{\mathrm{ext}} s_{aj,i}/\tau) + b_j$ and $\operatorname{Var}(\tilde{y}_{aj}^{(\tau)}) = \frac{\pi^2}{6}\tau^2$.
+  \item \textbf{Unbiased 0\,B-float VJP:} For any fixed incoming cotangent $q \in \R^{N\times O}$, the route-only scatter-add estimators $\widehat{g}_x, \widehat{g}_w$ in \eqref{eq:route-vjp} using $r_{aj}^{(\tau)}$ satisfy $\mathbb{E}[\widehat{g}_x \mid q] = (\partial\mathbb{E}[\tilde{y}^{(\tau)}]/\partial x)^\top q$ and $\mathbb{E}[\widehat{g}_w \mid q] = (\partial\mathbb{E}[\tilde{y}^{(\tau)}]/\partial w)^\top q$, with exact closed-form Frobenius variance
+  \begin{align}
+    &\mathbb{E}\!\Bigl[\bigl\|\widehat{g}_x - \mathbb{E}[\widehat{g}_x]\bigr\|_F^2 \,\Big|\, q\Bigr]
+    = \mathbb{E}\!\Bigl[\bigl\|\widehat{g}_w - \mathbb{E}[\widehat{g}_w]\bigr\|_F^2 \,\Big|\, q\Bigr] \nonumber\\
+    &\quad= \sum_{a,j} q_{aj}^2\Bigl(1 - \sum_{i=0}^{I-1} p_{aj,i}(\tau)^2\Bigr)
+    \le \Bigl(1-\frac{1}{I}\Bigr)\|q\|_F^2,
+    \label{eq:gumbel-var}
+  \end{align}
+  which decays as $O(I e^{-\gamma_{aj}/\tau}) \to 0$ as $\tau \downarrow 0$ whenever row $(a,j)$ has strict margin $\gamma_{aj} > 0$.
+  \item \textbf{Multi-layer pathwise unbiasedness:} Across any finite route-sufficient DAG $F_\tau(x;\theta,\tilde{\varepsilon})$ with smooth loss $\mathcal{L}$, $\mathbb{E}_{\tilde{\varepsilon}}[\nabla_\theta \mathcal{L}(F_\tau)] = \nabla_\theta\,\mathbb{E}_{\tilde{\varepsilon}}[\mathcal{L}(F_\tau)]$ while retaining $0$\,B floating-point activations and $0$\,B RNG state.
+\end{enumerate}
+\end{proposition}
+
+\paragraph{Multi-layer optimization and adaptive preconditioning.}
+Proposition~\ref{prop:gumbel}(3) reveals two practical nuances verified in our experiments (Appendix~\ref{app:proofs}). First, by Jensen's inequality, the multi-layer stochastic objective $\mathbb{E}[\mathcal{L}(F_\tau)]$ optimizes noise-robust discrete paths rather than the deterministic nested-\code{logsumexp} composition $\mathcal{L}(\overline{F}_\tau)$; balanced Dilation--Erosion Perceptrons ($\frac{1}{2}\max + \frac{1}{2}\min$; \citealp{charisopoulos2017morphological,fotopoulos2025training}) automatically cancel the $\pm\tau\log I$ forward shift across depth. Second, under 1-hot Bernoulli sampling $Z_i \sim \operatorname{Bernoulli}(p_i)$, $\mathbb{E}[\widehat{g}_i] = p_i q$ whereas $\sqrt{\mathbb{E}[\widehat{g}_i^2]} = \sqrt{p_i}|q|$: small-$\epsilon$ AdamW therefore scales rare tail updates as $\sqrt{p_i}$ rather than $p_i$ (a $p_i^{-1/2}$ tail inflation avoided by momentum SGD or damped $\epsilon$).
+
 \section{The \ttorch{} Library and Optimized Backends}
 \label{sec:system}
 
@@ -296,60 +325,90 @@ Tropical attention primitives & Score / value argmax indices & $\lceil\log_2 T\r
 \end{tabular}}
 \end{table}
 
-\begin{lstlisting}[caption={Composable activation-free tropical training, live saved-tensor accounting, and fail-closed closure auditing.},label={lst:usage}]
+\begin{lstlisting}[caption={Composable activation-free tropical training, Gumbel-Route warmup, saved-tensor accounting, and closure audit.},label={lst:usage}]
 import torch, tikitorch as tt
-
-model = tt.models.MorphSSM(
-    d_model=128, n_layers=4, kernel_size=7, vocab_size=38,
-    task_type="lm", dropout=0.0, tau=0.0, use_soft=False,
-)
+model = tt.models.MorphSSM(d_model=128, n_layers=4,
+    kernel_size=7, vocab_size=38, task_type="lm",
+    dropout=0.0, tau=0.0, use_soft=False)
 ids = torch.randint(0, 38, (4, 96))
-
-with (
-    tt.autodiff.record_routes("packed") as tape,
-    tt.autodiff.measure_saved_tensors(model) as mem,
-):
-    logits = model(ids)
-    logits.sum().backward()
-
-assert mem["float_activation_bytes"] == 0    # 0 B float acts
-print(mem["route_bytes"], len(tape.records)) # 353,136 B, 18
-report = tt.closure_report(model, ids)       # fail-closed audit
-assert report["inference_closed"]
+with (tt.autodiff.record_routes("packed") as tape,
+      tt.autodiff.gumbel_route(tau=0.4, seed=0),
+      tt.autodiff.measure_saved_tensors(model) as mem):
+    model(ids).sum().backward()
+assert mem["float_activation_bytes"] == 0   # 0 B float acts
+assert tt.closure_report(model, ids)["inference_closed"]
 \end{lstlisting}
 
 \subsection{Native C++17 CPU and SRAM-Tiled Triton CUDA Backends}
 \label{sec:backends}
 
-To eliminate both intermediate 3D/4D candidate allocations and Python bit-packing launch overhead, \ttorch{} ships two pluggable backends under \code{tikitorch.backend}:
+\begin{table*}[t]
+\centering
+\caption{Composable route-sufficient autodiff across four model families on CPU (Apple \code{arm64}, PyTorch 2.10, FP32, full forward + \code{F.cross\_entropy} + backward + SGD step). All models retain $0$\,B float activations via \code{measure\_saved\_tensors}. Compression ratio is \code{int64} route bytes divided by \code{compact} or \code{packed} route bytes.}
+\label{tab:cpu-bench}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Architecture & Float Act. & \code{int64} B & \code{compact} B ($\times$) & \code{packed} B ($\times$) & Ref \code{int64} / \code{packed} (ms) & C++ \code{compact} / \code{packed} (ms) \\
+\midrule
+\code{MorphSSM(D=128, L=4, B=4, T=96)} & 0\,B & 4,110,336 & 516,480 (8.0$\times$) & 353,136 (11.6$\times$) & 95.00 / 176.42 & \textbf{20.63} / \textbf{22.05} \\
+\code{TropicalMLP(D=256, L=4, B=32)} & 0\,B & 544,768 & 68,096 (8.0$\times$) & 37,376 (14.6$\times$) & 11.93 / 16.69 & \textbf{2.80} / \textbf{3.05} \\
+\code{TropicalCNN(C=16/32, B=8, 16$\times$16)} & 0\,B & 943,104 & 118,528 (8.0$\times$) & 54,544 (17.3$\times$) & 4.70 / 13.81 & 5.00 / \textbf{5.50} \\
+\code{TropicalTransformer(D=64, L=2, B=2, T=32)} & 0\,B & 818,176 & 106,304 (7.7$\times$) & 76,744 (10.7$\times$) & 21.62 / 48.07 & \textbf{5.65} / \textbf{6.31} \\
+\bottomrule
+\end{tabular}}
+\end{table*}
 
-\paragraph{Zero-dependency C++17 CPU backend (\code{cpp\_backend}).}
-Rather than linking against version-fragile \code{libtorch} C++ headers (which require \code{ninja} and break across PyTorch ABI releases), \ttorch{} compiles a self-contained C++17 source file (\code{\_cpp\_kernels.cpp}) once on first import using the host compiler (\code{clang++} or \code{g++}) into a content-hashed cache directory and binds flat C symbols zero-copy via \code{ctypes}. The native kernels:
-\begin{enumerate}
-  \item Tile \code{tropical\_linear}, \code{tropical\_dilation}, and causal \code{depthwise\_morph\_conv1d} forward passes in CPU registers with zero 3D/4D heap allocation while strictly preserving lowest-index ties and IEEE NaN propagation.
-  \item Emit compact \code{uint8}/\code{int16}/\code{int32} winner indices directly.
-  \item Execute lock-free multi-threaded backward scatter-adds (parallelized over batch rows for $\bar{x}$, output channels for $\bar{W}$, and $(b,c)$ slices for 1D morphological convolutions) reading compact routes directly without widening to \code{int64}.
-  \item Perform single-pass 64-bit-accumulator LSB-first bit-packing and bit-unpacking (with a direct memcpy fast path when bit-width $= 8$).
-\end{enumerate}
-Crucially, whenever \code{torch.compiler.is\_compiling()} is active (Dynamo tracing) or any \code{TorchDispatchMode} (such as \code{tikitorch.audit}) is installed, dispatch transparently routes to the exact ATen reference, guaranteeing fullgraph \code{torch.compile} compatibility and operator-level auditability. Setting \code{TIKITORCH\_NO\_CPP=1} forces the reference path for differential testing.
-
-\paragraph{SRAM-tiled Triton CUDA backend (\code{triton\_backend}).}
-When CUDA and \code{triton} are available, \code{TritonBackend} registers SRAM-tiled (\code{BLOCK\_M}, \code{BLOCK\_N}, \code{BLOCK\_K}) tropical forward kernels that accumulate running extrema and lowest-index tie winners in registers without materializing 3D candidate tensors in HBM (analogous to IO-aware tiling in \textsc{FlashAttention} \citep{dao2022flashattention}), paired with single-launch GPU bit-pack and bit-unpack kernels. On CPU-only environments, the backend degrades cleanly without raising import errors.
+\ttorch{} ships two pluggable backends under \code{tikitorch.backend} to eliminate 3D/4D candidate allocations and Python bit-packing overhead:
+\begin{itemize}
+  \item \textbf{Zero-dependency C++17 CPU backend (\code{cpp\_backend}):} Compiles a self-contained C++17 source (\code{\_cpp\_kernels.cpp}) once on first import via host \code{clang++}/\code{g++} and binds flat C symbols zero-copy via \code{ctypes} (avoiding \code{ninja} and PyTorch C++ ABI breakage). Kernels tile \code{tropical\_linear}, \code{tropical\_dilation}, and causal \code{depthwise\_morph\_conv1d} forwards in registers (preserving lowest-index ties and IEEE NaN propagation), fuse 4-lane 10-round Philox-4x32 Gumbel noise \citep{salmon2011parallel} via exact 23-bit dyadic midpoints $u=((r\gg 9)+0.5)\cdot 2^{-23}$ under \code{gumbel\_route(tau)} / \code{GumbelRouteScheduler}, emit compact \code{uint8}/\code{int16}/\code{int32} routes directly, run lock-free multi-threaded backward scatter-adds, and execute single-pass 64-bit bit-packing. Dispatch transparently falls back to ATen under \code{torch.compile}, \code{TorchDispatchMode} (\code{tikitorch.audit}), or \code{TIKITORCH\_NO\_CPP=1}.
+  \item \textbf{SRAM-tiled Triton CUDA backend (\code{triton\_backend}):} Registers SRAM-tiled (\code{BLOCK\_M}, \code{BLOCK\_N}, \code{BLOCK\_K}) tropical forward kernels (with matching Philox-4x32 Gumbel perturbation) and single-launch GPU bit-pack/unpack kernels without 3D HBM materialization, degrading cleanly on CPU-only hosts.
+\end{itemize}
 
 \subsection{Fail-Closed Arithmetic Closure Auditing}
 \label{sec:audit}
 
-Independently of route storage, \code{tikitorch.audit} verifies whether a concrete inference or training recipe avoids floating-point multiplications across three nested levels: \code{assert\_closed} (structural module denylist), \code{assert\_closed\_runtime} (executed forward ATen tracing), and \code{assert\_training\_closed} (complete forward--loss--backward--optimizer step). Under \code{strict-eager-v3}, a \code{TorchDispatchMode} classifier partitions every executed ATen op into \code{safe}, \code{unsafe}, or \code{unknown} (fail-closed) and tracks static integer/rounded shift provenance for dyadic \code{exp2}/\code{ldexp} scalings rather than trusting coincidental power-of-two runtime tensor values. Reports explicitly separate software recipe closure from physical hardware DSP counts.
+Independently of route storage, \code{tikitorch.audit} verifies multiplier-free execution at three nested levels: \code{assert\_closed} (module denylist), \code{assert\_closed\_runtime} (forward ATen trace), and \code{assert\_training\_closed} (full forward--loss--backward--optimizer step). Under \code{strict-eager-v3}, a fail-closed \code{TorchDispatchMode} classifier partitions ATen ops into \code{safe}, \code{unsafe}, or \code{unknown}, tracking static dyadic shift provenance separately from physical hardware DSP counts.
 
 \section{Empirical Evaluation}
 \label{sec:eval}
 
-Our evaluation follows a strict verification progression: (1) mathematical and tie-breaking exactness, (2) micro-kernel native acceleration, (3) multi-architecture saved-tensor reduction and full-step latency, and (4) analytical checkpoint-boundary and optimizer-sensitivity diagnostics.
+\begin{table*}[t]
+\centering
+\caption{Five-seed bits-vs.-trainability ablation on CPU (Apple \code{arm64}, FP32, batch $64$, seeds $0..4$; all models evaluated in deterministic hard mode at $\tau{=}0$). ``Saved+Work'' adds trunk retained autograd bytes and largest live 3D candidate workspace ($0$\,B 3D workspace for C++17 \code{hard\_k1} and \code{gumbel\_k1}; external \code{cross\_entropy} boundary saves $4{,}096$\,B across all arms).}
+\label{tab:gumbel-ablation}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrrrrrr@{}}
+\toprule
+Regime & Training Arm & Bits/Br & Trunk Float B & Route B & Saved+Work B & Grad Dens. & Wt.\ Coverage & Churn (Early$\to$Late) & Step ms / Hard Test Acc. \\
+\midrule
+\textbf{A: \code{MorphBoxNet}} & \code{hard\_k1} ($\tau{=}0$) & 7\,b & \textbf{0\,B} & 6,016 & 6,016 & 2.51\% & 13.33\% & 4.9\%$\to$0.1\% & \textbf{0.59\,ms} / $21.45 \pm 1.64\%$ \\
+($[x,-x]\in\R^{32}\to 128\to 16$, & \textbf{\code{gumbel\_k1} (Philox)} & \textbf{7\,b} & \textbf{0\,B} & \textbf{6,016} & \textbf{6,016} & 10.21\% & \textbf{99.91\%} & 3.7\%$\to$0.0\% & 0.66\,ms / \textbf{46.37 $\pm$ 12.28\%} \\
+dead-prototype init, & \code{topk\_k2} & 14\,b & \textbf{0\,B} & 12,032 & 4,206,336 & 4.88\% & 31.03\% & 6.5\%$\to$0.0\% & 2.66\,ms / $28.36 \pm 2.48\%$ \\
+460 steps) & \code{topk\_k4} & 28\,b & \textbf{0\,B} & 24,064 & 4,218,368 & 8.80\% & 30.36\% & 2.4\%$\to$0.0\% & 2.82\,ms / $24.77 \pm 15.57\%$ \\
+ & \code{topk\_k8} & 56\,b & \textbf{0\,B} & 48,128 & 4,242,432 & 41.40\% & 68.35\% & 7.1\%$\to$0.0\% & 3.03\,ms / $19.10 \pm 4.69\%$ \\
+ & \code{dense\_soft\_warmup} & FP32 3D & 1,609,728\,B & 0 & 5,804,032 & 45.37\% & 100.00\% & 0.6\%$\to$0.0\% & 0.68\,ms / $33.32 \pm 9.90\%$ \\
+\midrule
+\textbf{B: \code{DeepDEPStack}} & \code{hard\_k1} ($\tau{=}0$) & 7\,b & \textbf{0\,B} & 55,200 & 55,200 & 4.94\% & 29.98\% & 61.7\%$\to$0.9\% & \textbf{3.59\,ms} / $25.39 \pm 7.37\%$ \\
+(4-layer non-residual DEP, & \code{gumbel\_k1} (Philox) & 7\,b & \textbf{0\,B} & \textbf{55,200} & \textbf{55,200} & 10.43\% & \textbf{86.15\%} & 52.8\%$\to$1.1\% & 8.60\,ms / $17.62 \pm 4.66\%$ \\
+$24\to 128^4\to 16$, & \textbf{\code{topk\_k2}} & \textbf{14\,b} & \textbf{0\,B} & \textbf{110,240} & 4,304,544 & 15.72\% & 41.19\% & 59.5\%$\to$2.4\% & 31.45\,ms / \textbf{55.04 $\pm$ 2.55\%} \\
+360 steps) & \code{topk\_k4} & 28\,b & \textbf{0\,B} & 220,320 & 4,414,624 & 22.61\% & 53.74\% & 57.4\%$\to$4.7\% & 31.86\,ms / $57.03 \pm 7.03\%$ \\
+ & \textbf{\code{topk\_k8}} & \textbf{56\,b} & \textbf{0\,B} & \textbf{440,480} & 4,634,784 & 33.20\% & 54.11\% & 57.0\%$\to$6.9\% & 34.73\,ms / \textbf{62.93 $\pm$ 5.90\%} \\
+ & \code{dense\_soft\_warmup} & FP32 3D & 28,057,600\,B & 160 & 32,252,064 & 58.68\% & 100.00\% & 35.5\%$\to$3.5\% & 20.81\,ms / $36.84 \pm 7.62\%$ \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+Our evaluation follows a strict verification progression: (1) mathematical, tie-breaking, and Gumbel-Route unbiasedness checks, (2) micro-kernel native acceleration, (3) multi-architecture saved-tensor reduction and full-step latency, (4) checkpoint-boundary and optimizer-sensitivity diagnostics, and (5) a five-seed bits-vs.-trainability ablation.
 
 \subsection{Correctness, Parity, and Suite Verification}
 \label{sec:correctness}
 
-The repository test suite comprises \textbf{1,408 passing automated tests} (Python 3.9--3.12, PyTorch 2.4--2.10), including 52 dedicated composable route-autodiff tests (\code{tests/test\_composable\_route\_autodiff.py}) and 183 native-backend parity tests (\code{tests/test\_native\_backends.py}). Tests validate: (i) FP64 finite-difference \code{gradcheck} away from tie boundaries across all custom autograd functions; (ii) exact deterministic first-index ties and IEEE NaN propagation on crafted adversarial ties; (iii) numerical gradient parity across \code{int64}, \code{compact}, and \code{packed} modes and between \code{cpp\_backend} and pure-PyTorch reference; (iv) zero retained floating-point activation bytes across \code{MorphSSM}, \code{TropicalMLP}, \code{TropicalCNN}, \code{TropicalTransformer}, and custom shared-weight residual DAGs; and (v) \code{strict-eager-v3} closure compliance on closed training recipes.
+The repository test suite comprises \textbf{1,440 passing automated tests} (Python 3.9--3.12, PyTorch 2.4--2.10), including 52 composable route-autodiff tests (\code{tests/test\_composable\_route\_autodiff.py}), 183 native-backend parity tests (\code{tests/test\_native\_backends.py}), and 32 stateless Gumbel-Route verification tests (\code{tests/test\_gumbel\_route.py}). Tests validate: (i) FP64 finite-difference \code{gradcheck} away from tie boundaries; (ii) exact first-index ties and IEEE NaN propagation; (iii) gradient and Philox PRNG parity across \code{int64}/\code{compact}/\code{packed} modes and between \code{cpp\_backend} and pure-PyTorch reference; (iv) Monte-Carlo verification of Proposition~\ref{prop:gumbel} (forward mean $\mathrm{LSE}_\tau$, variance $\frac{\pi^2}{6}\tau^2$, VJP unbiasedness, and closed-form Frobenius variance \eqref{eq:gumbel-var}); (v) zero retained float-activation bytes across \code{MorphSSM}, \code{TropicalMLP}, \code{TropicalCNN}, \code{TropicalTransformer}, and shared-weight residual DAGs at both $\tau{=}0$ and $\tau{>}0$; and (vi) \code{strict-eager-v3} closure compliance.
 
 \subsection{Micro-Kernel Native CPU Speedups}
 \label{sec:microbench}
@@ -374,40 +433,6 @@ Kernel & PyTorch Ref (ms) & C++17 (ms) & Speedup \\
 \end{tabular}}
 \end{table}
 
-\subsection{Multi-Architecture Saved State and Full-Step Latency}
-\label{sec:multi-arch}
-
-Table~\ref{tab:cpu-bench} reports live multi-architecture measurements from {\small\path{scripts/route_certificates/composable_benchmark.py}} ({\small\path{manuscript/evidence/composable_cpu_benchmark_2026-12-07.json}}) executing full training steps (forward, ordinary \code{F.cross\_entropy}, \code{loss.backward()}, and SGD parameter update; median of 7 timed steps after warmup). Three findings stand out:
-\begin{enumerate}
-  \item \textbf{Zero retained floating-point activations:} PyTorch \code{saved\_tensors\_hooks} verify \textbf{0\,B} of saved float activations across all four distinct model families under standard \code{loss.backward()}.
-  \item \textbf{7.7--17.3$\times$ route compression:} Switching from 64-bit routes to \code{compact} cuts autograd state by $7.7$--$8.0\times$, and \code{packed} achieves $10.7$--$17.3\times$ compression (e.g., reducing \code{MorphSSM} saved state from $4.11$\,MB to $353$\,KB, and \code{TropicalCNN} from $943$\,KB to $54.5$\,KB).
-  \item \textbf{Elimination of bit-packing overhead:} Under pure-PyTorch reference execution, bit-packing degraded full-step latency by $1.4$--$2.9\times$ (e.g., $95.0\to 176.4$\,ms on \code{MorphSSM}). With \code{cpp\_backend}, bit-packing adds $<10\%$ over \code{compact} ($20.63\to 22.05$\,ms) while delivering \textbf{3.8--4.6$\times$} faster full steps than PyTorch \code{int64} on \code{MorphSSM}, \code{TropicalMLP}, and \code{TropicalTransformer} (and $2.5\times$ faster packed steps on \code{TropicalCNN}, whose 2D morphological conv uses the pure-PyTorch path and therefore stays flat at $5.0$\,ms on \code{compact}).
-\end{enumerate}
-
-\begin{table*}[t]
-\centering
-\caption{Composable route-sufficient autodiff across four model families on CPU (Apple \code{arm64}, PyTorch 2.10, FP32, full forward + \code{F.cross\_entropy} + backward + SGD step). All models retain $0$\,B float activations via \code{measure\_saved\_tensors}. Compression ratio is \code{int64} route bytes divided by \code{compact} or \code{packed} route bytes.}
-\label{tab:cpu-bench}
-\footnotesize
-\setlength{\tabcolsep}{4.5pt}
-\resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lrrrrrr@{}}
-\toprule
-Architecture & Float Act. & \code{int64} B & \code{compact} B ($\times$) & \code{packed} B ($\times$) & Ref \code{int64} / \code{packed} (ms) & C++ \code{compact} / \code{packed} (ms) \\
-\midrule
-\code{MorphSSM(D=128, L=4, B=4, T=96)} & 0\,B & 4,110,336 & 516,480 (8.0$\times$) & 353,136 (11.6$\times$) & 95.00 / 176.42 & \textbf{20.63} / \textbf{22.05} \\
-\code{TropicalMLP(D=256, L=4, B=32)} & 0\,B & 544,768 & 68,096 (8.0$\times$) & 37,376 (14.6$\times$) & 11.93 / 16.69 & \textbf{2.80} / \textbf{3.05} \\
-\code{TropicalCNN(C=16/32, B=8, 16$\times$16)} & 0\,B & 943,104 & 118,528 (8.0$\times$) & 54,544 (17.3$\times$) & 4.70 / 13.81 & 5.00 / \textbf{5.50} \\
-\code{TropicalTransformer(D=64, L=2, B=2, T=32)} & 0\,B & 818,176 & 106,304 (7.7$\times$) & 76,744 (10.7$\times$) & 21.62 / 48.07 & \textbf{5.65} / \textbf{6.31} \\
-\bottomrule
-\end{tabular}}
-\end{table*}
-
-\subsection{Checkpoint-Boundary Comparison and AdamW Stability}
-\label{sec:adamw-diag}
-
-To contextualize bit-packed route bytes against floating-point activation checkpointing, Table~\ref{tab:morph-boundary} summarizes the source-snapshotted \code{MorphSSM} retained-state audit ($B{=}1$, vocab $V{=}38$, top-$k$ head $k{=}8$, kernel width $K{=}7$, FP32, common supplied output cotangent). Compared against the analytical FP32 layer- and embedding-boundary checkpoint set $(L+1)BTD\cdot 4$\,bytes (excluding parameters and optimizer state symmetrically), the packed \code{DeviceRouteTape} reduces retained payload by \textbf{2.04--2.98$\times$} while matching eager gradients within $3\times 10^{-6}$ max absolute error. As predicted by \eqref{eq:crossover}, savings grow with width $D$ ($2.04\times$ at $D{=}64$ to $2.98\times$ at $D{=}256$) because projection routes scale as $O(D\log D)$ rather than $O(D\cdot 32)$, while fixed vocabulary-head overhead amortizes across wider layers.
-
 \begin{table}[t]
 \centering
 \caption{Source-snapshotted \code{MorphSSM} device-tape payload vs.\ analytical FP32 layer/embedding checkpoint boundary set $(L+1)BTD\cdot 4$ bytes (supplied-cotangent CPU protocol, not allocator peak).}
@@ -426,29 +451,96 @@ $D/L/T$ & Packed B & Portable B & Boundary B & Ratio & Max Grad Err \\
 \end{tabular}}
 \end{table}
 
-\paragraph{Finite-precision AdamW trajectory diagnostic.}
-Evaluating multi-step trajectory parity across compiled eager autograd, unpacked routes, and packed routes with stock \textsc{AdamW} \citep{loshchilov2019adamw} uncovered an instructive numerical phenomenon (Section~\ref{sec:ties}): even when routes match bit-for-bit, altered FP32 mean-reduction order in normalization leaves $O(10^{-8})$ cross-entropy cancellation residuals along zero-gradient coordinates. Under default $\epsilon=10^{-8}$, AdamW's step $-\eta g / (|g|+\epsilon)$ amplifies those residuals and fails 20-step multi-seed trajectory checks across \emph{both} compiled autograd and route replay; setting shared $\epsilon=10^{-4}$ passes all 20 fresh-batch updates across three seeds ($0, 1, 2$) at unchanged $10^{-4}$ absolute/relative tolerances. This diagnostic underscores the value of testing full-step optimizer trajectories rather than single-step VJP agreement alone.
+\subsection{Multi-Architecture Saved State and Full-Step Latency}
+\label{sec:multi-arch}
+
+Table~\ref{tab:cpu-bench} reports live multi-architecture CPU measurements ({\small\path{scripts/route_certificates/composable_benchmark.py}}) over full training steps (forward, \code{F.cross\_entropy}, \code{backward()}, and SGD; median of 7 timed steps after warmup): (1) \code{saved\_tensors\_hooks} confirm \textbf{0\,B} retained float activations across all four model families; (2) \code{compact} and \code{packed} routes compress autograd state by $7.7$--$8.0\times$ and \textbf{10.7--17.3$\times$} versus \code{int64} (e.g., $4.11$\,MB $\to 353$\,KB on \code{MorphSSM}); and (3) \code{cpp\_backend} reduces bit-packing overhead to $<10\%$ over \code{compact} ($20.63\to 22.05$\,ms) while accelerating full steps by \textbf{3.8--4.6$\times$} over PyTorch \code{int64} ($2.5\times$ packed speedup on \code{TropicalCNN}, whose 2D conv uses the ATen path).
+
+\subsection{Checkpoint-Boundary Comparison and AdamW Stability}
+\label{sec:adamw-diag}
+
+Table~\ref{tab:morph-boundary} compares the source-snapshotted \code{MorphSSM} retained-state audit ($B{=}1$, vocab $V{=}38$, top-$k$ head $k{=}8$, kernel $K{=}7$, FP32, supplied output cotangent) against the analytical FP32 layer/embedding checkpoint set $(L+1)BTD\cdot 4$\,bytes (excluding parameters and optimizer state symmetrically). The packed \code{DeviceRouteTape} cuts retained payload by \textbf{2.04--2.98$\times$} while matching eager gradients within $3\times 10^{-6}$ max absolute error; per \eqref{eq:crossover}, savings grow with width $D$ ($2.04\times$ at $D{=}64$ to $2.98\times$ at $D{=}256$) as projection routes scale as $O(D\log D)$ rather than $O(D\cdot 32)$ and vocabulary-head overhead amortizes.
+
+\paragraph{Finite-precision AdamW diagnostic.}
+Multi-step \textsc{AdamW} \citep{loshchilov2019adamw} trajectory checks confirm Section~\ref{sec:ties}: FP32 normalization residuals ($O(10^{-8})$) along zero-gradient directions amplify under default $\epsilon{=}10^{-8}$ in both compiled autograd and route replay, whereas shared $\epsilon{=}10^{-4}$ passes all 20 fresh-batch updates across seeds $0,1,2$ at $10^{-4}$ tolerance.
+
+\subsection{Bits-vs.-Trainability Gumbel-Route Ablation}
+\label{sec:gumbel-ablation}
+
+Table~\ref{tab:gumbel-ablation} reports a five-seed ($0..4$) bits-vs.-trainability study ({\small\path{scripts/route_certificates/gumbel_route_ablation.py}}) on 16-class, 48-mode non-convex polyhedral classification across two regimes under matched initialization, batches, momentum-SGD, and hard ($\tau{=}0$) evaluation:
+\begin{itemize}
+  \item \textbf{Regime A (Dead-prototype rescue, \code{MorphBoxNet}):} On a dual-rail $[x,-x]\in\R^{32}$ hyperbox classifier ($D{=}128$; \citealp{charisopoulos2017morphological}) with sub-threshold initial boxes, deterministic \code{hard\_k1} updates only $13.3\%$ of weights ($21.45\%$ accuracy) and \code{topk\_k2}/\code{k4} plateau near $31\%$ coverage. Stateless \code{gumbel\_k1} keeps the \textbf{exact $0$\,B float state and $6{,}016$\,B packed routes} of \code{hard\_k1} ($0.66$\,ms/step via C++17 Philox), lifts coverage to \textbf{99.91\%}, and reaches \textbf{46.37$\pm$12.28\%}---more than doubling \code{hard\_k1} and beating \code{dense\_soft\_warmup} ($33.32\%$, $1.61$\,MB float, $268\times$ larger), which loses accuracy upon $\tau{=}0$ discretization.
+  \item \textbf{Regime B (Deep non-residual crossover, \code{DeepDEPStack}):} Across four non-residual DEP blocks ($D{=}128$; \citealp{fotopoulos2025training}), \code{gumbel\_k1} lifts coverage nearly $3\times$ ($29.98\%\to 86.15\%$) at $0$\,B float ($55.2$\,KB vs.\ $28.06$\,MB soft warmup, $508\times$ smaller), but four chained 1-hot draws compound variance across depth ($17.62\%$). Spending $14$--$56$ bits/branch on deterministic \code{tropical\_topk} keeps \textbf{0\,B float state} without stochastic variance or train--eval mismatch, reaching \textbf{55.04$\pm$2.55\%} ($k{=}2$, $110$\,KB) and \textbf{62.93$\pm$5.90\%} ($k{=}8$, $440$\,KB, $64\times$ smaller than soft warmup).
+\end{itemize}
 
 \section{Limitations and Ongoing Research Directions}
 \label{sec:limitations}
 
-We maintain strict separation between established measurements and open empirical questions:
-\begin{enumerate}
-  \item \textbf{CUDA peak VRAM and Triton Pareto curves.} While \code{TritonBackend} and both CUDA benchmark runners (\code{composable\_benchmark.py --device cuda} and the six-arm \code{training\_benchmark.py --device cuda}) are implemented and parity-tested against the reference semantics, measured GPU peak allocation (\code{torch.cuda.max\_memory\_allocated()}), OOM sequence-length ceilings, and wall-clock latency against \code{torch.compile} plus selective activation checkpointing remain to be collected on CUDA hardware. Profiling may also motivate fused Triton backward scatter-add kernels reading compact routes directly, as well as \code{torch.library.custom\_op} registration for fullgraph Inductor fusion.
-  \item \textbf{Gradient sparsity, expressivity, and task quality.} As highlighted by \citet{fotopoulos2025training}, hard additive extrema concentrate gradients on winning candidates, which can reduce active-weight coverage in deep stacks. Evaluating held-out task quality across multiple seeds on domain-aligned workloads (e.g., physiological waveform/ECG classification, algorithmic dynamic programming, and sequential vision)---together with soft-to-hard $\tau$ annealing schedules, top-$k$ / max--min mixing, and matched conventional dense baselines---is essential to establish where route-sufficient models deliver favorable accuracy--memory Pareto frontiers.
-  \item \textbf{Boundary dominance and mixed precision.} By \eqref{eq:crossover}, very wide softmax vocabularies or non-tropical attention heads can dominate retained memory unless paired with checkpointing or hybrid architectures. Extending native tiled kernels to BF16/FP16 further lowers the crossover threshold ($p=16$) and warrants direct measurement.
-\end{enumerate}
+We separate established results from open empirical gates: (1) \textbf{CUDA peak VRAM and Triton Pareto curves:} \code{TritonBackend} and CUDA runners (\code{composable\_benchmark.py}, \code{gumbel\_route\_ablation.py}, \code{training\_benchmark.py}) are parity-tested, while measured \code{max\_memory\_allocated()}, OOM ceilings, fused Triton backward scatter-adds, and \code{torch.library.custom\_op} Inductor fusion remain to be benchmarked on GPU hardware; (2) \textbf{Domain-scale Tropical Attention and waveforms:} extending our \code{gumbel\_k1} vs.\ \code{tropical\_topk} findings to long-context Hilbert-projective Tropical Attention \citep{hashemi2025tropical} on CLRS dynamic programming and long 1D waveforms (PTB-XL ECG); and (3) \textbf{Boundaries and BF16/FP16:} pairing wide readouts with checkpointing and lowering \eqref{eq:crossover} to $p{=}16$.
 
 \section{Conclusion}
 \label{sec:conclusion}
 
-Additive tropical layers replace continuous activation dependencies in reverse-mode AD with discrete routing addresses for both state and parameter gradients. \ttorch{} turns this structural property into a practical, composable PyTorch library with zero retained floating-point activations across all core hard operators, compact and on-device bit-packed route storage, zero-dependency C++17 CPU and SRAM-tiled Triton CUDA kernels, and fail-closed arithmetic closure auditing. By pairing rigorous derivative semantics with fast native execution and reproducible measurement harnesses, \ttorch{} provides a clean foundation for studying memory-efficient tropical deep learning at scale.
+Additive tropical layers replace continuous activation dependencies in reverse-mode AD with discrete routing addresses for both state and parameter gradients. \ttorch{} turns this property into a composable PyTorch library with $0$\,B retained float activations across core hard operators, compact/bit-packed routes, stateless Philox Gumbel-Route smoothing, native C++17 CPU and SRAM-tiled Triton CUDA kernels, and fail-closed arithmetic closure auditing.
 
+\clearpage
 \section*{Impact Statement}
 
 This paper presents foundational open-source machine learning software and algorithmic differentiation methodology aimed at reducing the activation-memory footprint of training morphological and tropical neural networks. Lowering training memory requirements has the potential to improve accessibility and energy efficiency on resource-constrained compute platforms. We do not anticipate specific negative societal risks beyond general considerations applicable to machine learning libraries.
 
 \bibliographystyle{plainnat}
 \bibliography{refs}
+
+\clearpage
+\appendix
+\section{Proofs of Theoretical Results}
+\label{app:proofs}
+
+\subsection{Proof of Theorem~\ref{thm:comp} (Compositional Route Sufficiency)}
+Let $v_1, v_2, \dots, v_M$ be a topological ordering of the finite DAG $G=(V,E)$. In reverse-mode differentiation from output cotangent $q_{\mathrm{out}}$, we process nodes in reverse order $m = M, M-1, \dots, 1$. At any internal node $v_m \in V \setminus \mathcal{B}$, its total incoming cotangent is the finite sum of cotangent messages emitted by its direct consumers:
+\begin{equation}
+  q_{v_m} = \sum_{(v_m, w) \in E} \bar{u}_{w \to v_m} + q_{\mathrm{out}, v_m},
+\end{equation}
+where $q_{\mathrm{out}, v_m} = 0$ if $v_m$ is not a graph output. Evaluating this fan-out sum requires only tensor addition of already-computed cotangents and never inspects primal activations. Because $v_m \notin \mathcal{B}$ is trace-sufficient by hypothesis, its local reverse map $R_{v_m}(\tau_{v_m}, q_{v_m})$ produces the declared input cotangent contributions $\{\bar{u}_{v_m \to u}\}_{(u,v_m)\in E}$ and local parameter contribution $\bar{\theta}_{v_m}$ using exclusively the recorded discrete trace $\tau_{v_m}$, $q_{v_m}$, and static graph metadata (shapes, strides, padding/dilation offsets). For any parameter tensor $\theta_p$ shared across a subset of nodes $V_p \subseteq V$, linearity of the reverse accumulation yields $\bar{\theta}_p = \sum_{v \in V_p} \bar{\theta}_{v,p}$, again requiring only cotangent addition. Boundary nodes $b \in \mathcal{B}$ evaluate their standard reverse maps using only their own retained boundary state. By induction down to $m=1$, no continuous forward activation $z_v$ for $v \in V \setminus \mathcal{B}$ is ever retained or recomputed. Finally, at any input--parameter point $(x,\theta)$ where every local map $f_v$ is classically differentiable and $R_v(\tau_v, q_v) = (Df_v(u_v,\theta_v))^* q_v$, reverse induction coincides term-by-term with the classical adjoint chain rule. \hfill $\square$
+
+\subsection{Proof of Proposition~\ref{prop:gumbel} (Stateless Gumbel-Route Unbiasedness and Variance)}
+Fix row $a \in \{0,\dots,N-1\}$, output $j \in \{0,\dots,O-1\}$, and $\tau > 0$. We prove the max-plus case ($s_{\mathrm{ext}} = +1$); the min-plus case ($s_{\mathrm{ext}} = -1$) follows identically by negating scores since $-\operatorname{ext}^{\min}_i(s_i - \tau\tilde{\varepsilon}_i) = \max_i(-s_i + \tau\tilde{\varepsilon}_i)$.
+
+\paragraph{Part 1 (Gibbs distribution, zero-measure ties, and forward moments).}
+Let $G_i = -\log(-\log U_{aji}) \stackrel{\text{i.i.d.}}{\sim} \operatorname{Gumbel}(0,1)$ with CDF $F(g) = \exp(-e^{-g})$ and mean $\mathbb{E}[G_i] = \gamma_{\mathrm{EM}}$, so $\tilde{\varepsilon}_{aji} = G_i - \gamma_{\mathrm{EM}}$. Because $\{G_i\}_{i=0}^{I-1}$ have a joint density with respect to Lebesgue measure on $\R^I$, each pairwise tie hyperplane $\{g \in \R^I : s_{aj,i} + \tau(g_i - \gamma_{\mathrm{EM}}) = s_{aj,m} + \tau(g_m - \gamma_{\mathrm{EM}})\}$ ($i \neq m$) has $(I-1)$-dimensional Hausdorff support and therefore Lebesgue measure zero; hence the finite union of tie hyperplanes has probability zero. Define $M = \max_{i} (s_{aj,i}/\tau + G_i)$. For any $t \in \R$, independence yields
+\begin{equation}
+  \mathbb{P}(M \le t) = \prod_{i=0}^{I-1} \exp\!\bigl(-e^{-(t - s_{aj,i}/\tau)}\bigr) = \exp\!\Bigl(-e^{-(t - \Lambda_{aj})}\Bigr),
+\end{equation}
+where $\Lambda_{aj} = \log\sum_{i=0}^{I-1} e^{s_{aj,i}/\tau}$. Thus $M \sim \operatorname{Gumbel}(\Lambda_{aj}, 1)$, with $\mathbb{E}[M] = \Lambda_{aj} + \gamma_{\mathrm{EM}}$ and $\operatorname{Var}(M) = \pi^2/6$. Since $\tilde{y}_{aj}^{(\tau)} = \tau(M - \gamma_{\mathrm{EM}}) + b_j$, subtracting $\gamma_{\mathrm{EM}}$ cancels the Euler--Mascheroni constant exactly:
+\begin{align}
+  \mathbb{E}\bigl[\tilde{y}_{aj}^{(\tau)}\bigr] &= \tau \Lambda_{aj} + b_j = \tau \log\sum_{i=0}^{I-1} \exp(s_{aj,i}/\tau) + b_j, \nonumber\\
+  \operatorname{Var}\bigl(\tilde{y}_{aj}^{(\tau)}\bigr) &= \frac{\pi^2}{6}\tau^2.
+\end{align}
+Similarly, conditioning on $G_i = g$, $\mathbb{P}(r_{aj}^{(\tau)} = i) = \int_{-\infty}^{\infty} e^{-g} e^{-e^{-g}} \prod_{m\neq i} \exp(-e^{-(g + (s_{aj,i}-s_{aj,m})/\tau)})\,dg = e^{s_{aj,i}/\tau} / \sum_{m=0}^{I-1} e^{s_{aj,m}/\tau} = p_{aj,i}(\tau)$.
+
+\paragraph{Part 2 (Local VJP unbiasedness and closed-form Frobenius variance).}
+Let $Z_{aji} = \mathbf{1}\{r_{aj}^{(\tau)} = i\}$ so $\mathbb{E}[Z_{aji}] = p_{aj,i}(\tau) = \partial \mathbb{E}[\tilde{y}_{aj}^{(\tau)}]/\partial s_{aj,i}$. By linearity of expectation, for fixed $q \in \R^{N\times O}$,
+\begin{align}
+  \mathbb{E}[\widehat{g}_{x,ai} \mid q] &= \sum_{j=0}^{O-1} q_{aj} p_{aj,i}(\tau) = \sum_{j=0}^{O-1} q_{aj} \frac{\partial \mathbb{E}[\tilde{y}_{aj}^{(\tau)}]}{\partial x_{ai}}, \\
+  \mathbb{E}[\widehat{g}_{w,ji} \mid q] &= \sigma \sum_{a=0}^{N-1} q_{aj} p_{aj,i}(\tau) = \sum_{a=0}^{N-1} q_{aj} \frac{\partial \mathbb{E}[\tilde{y}_{aj}^{(\tau)}]}{\partial w_{ji}}.
+\end{align}
+For the variance, notice that counter-based Philox draws $\{Z_{aj,\cdot}\}_{a,j}$ are mutually independent across distinct $(a,j)$ pairs, and for fixed $(a,j)$, $Z_{aji} \sim \operatorname{Bernoulli}(p_{aj,i}(\tau))$ with $\operatorname{Var}(Z_{aji}) = p_{aj,i}(\tau)(1 - p_{aj,i}(\tau))$. Therefore, for fixed $(a,i)$, $\{q_{aj} Z_{aji}\}_{j=0}^{O-1}$ are independent across $j$, giving $\operatorname{Var}(\widehat{g}_{x,ai} \mid q) = \sum_{j=0}^{O-1} q_{aj}^2 p_{aj,i}(\tau)(1 - p_{aj,i}(\tau))$. Summing over all $(a,i)$ and using $\sum_{i=0}^{I-1} p_{aj,i}(\tau) = 1$:
+\begin{align}
+  &\mathbb{E}\!\Bigl[\bigl\|\widehat{g}_x - \mathbb{E}[\widehat{g}_x]\bigr\|_F^2 \,\Big|\, q\Bigr] \nonumber\\
+  &\quad= \sum_{a=0}^{N-1} \sum_{j=0}^{O-1} q_{aj}^2 \sum_{i=0}^{I-1} \bigl(p_{aj,i}(\tau) - p_{aj,i}(\tau)^2\bigr) \nonumber\\
+  &\quad= \sum_{a,j} q_{aj}^2 \Bigl(1 - \sum_{i=0}^{I-1} p_{aj,i}(\tau)^2\Bigr).
+\end{align}
+Symmetrically, for fixed $(j,i)$, $\{\sigma q_{aj} Z_{aji}\}_{a=0}^{N-1}$ are independent across $a$ and $\sigma^2 = 1$, yielding the identical sum $\sum_{a,j} q_{aj}^2 (1 - \sum_i p_{aj,i}(\tau)^2)$ for $\widehat{g}_w$. By Cauchy--Schwarz, $\sum_{i=0}^{I-1} p_{aj,i}^2 \ge \frac{1}{I}(\sum_i p_{aj,i})^2 = \frac{1}{I}$, giving the uniform bound $(1 - 1/I)\|q\|_F^2$. If candidate $i^*$ leads all $i \neq i^*$ by margin $\gamma_{aj} > 0$, then $1 - p_{aj,i^*}(\tau) \le (I-1)e^{-\gamma_{aj}/\tau}$, so $1 - \sum_i p_{aj,i}(\tau)^2 \le 2(1 - p_{aj,i^*}(\tau)) \le 2(I-1)e^{-\gamma_{aj}/\tau} \to 0$ as $\tau \downarrow 0$.
+
+\paragraph{Part 3 (Multi-layer pathwise exchange of $\nabla_\theta$ and $\mathbb{E}_{\tilde{\varepsilon}}$).}
+For fixed noise realization $\tilde{\varepsilon}$, every Gumbel-Route node is piecewise affine in its primal inputs and parameters with derivative bounded solely by graph fan-out (independent of $\tilde{\varepsilon}$ because $\partial(\tau\tilde{\varepsilon})/\partial(x,\theta) = 0$). Composing finitely many such nodes with a $C^1$ loss $\mathcal{L}$ with locally Lipschitz gradient yields a map $\theta \mapsto \mathcal{L}(F_\tau(x;\theta,\tilde{\varepsilon}))$ that is locally Lipschitz with integrable envelope and classically differentiable outside a union of tie sets of probability zero for each $\theta$. Differentiating under the expectation by the Dominated Convergence Theorem gives $\nabla_\theta \mathbb{E}_{\tilde{\varepsilon}}[\mathcal{L}(F_\tau)] = \mathbb{E}_{\tilde{\varepsilon}}[\nabla_\theta \mathcal{L}(F_\tau)]$, and by Theorem~\ref{thm:comp} each sample gradient $\nabla_\theta \mathcal{L}(F_\tau)$ is computed from discrete routes alone ($0$\,B float activations and $0$\,B saved RNG noise). \hfill $\square$
+
+\subsection{Adaptive Preconditioning Distortion under Sparse Bernoulli Routing}
+\label{app:adamw-bernoulli}
+Consider a single weight coordinate $w_{ji}$ receiving gradient $\widehat{g}_t = q_t Z_t$ where $Z_t \sim \operatorname{Bernoulli}(p_i)$ independently of $q_t$ with $\mathbb{E}[q_t] = \mu_q$ and $\mathbb{E}[q_t^2] = \sigma_q^2 > 0$. At stationary exponential moving-average moments, $\mathbb{E}[m_t] = p_i \mu_q$ and $\mathbb{E}[v_t] = p_i \sigma_q^2$. Approximating Adam's step denominator by $\sqrt{\mathbb{E}[v_t]} + \epsilon$, the effective step scale satisfies
+\begin{equation}
+  \frac{\mathbb{E}[m_t]}{\sqrt{\mathbb{E}[v_t]} + \epsilon} = \frac{p_i \mu_q}{\sqrt{p_i}\,\sigma_q + \epsilon} \;\xrightarrow{\;\epsilon \ll \sqrt{p_i}\sigma_q\;}\; \sqrt{p_i}\,\frac{\mu_q}{\sigma_q}.
+\end{equation}
+Relative to the true soft-tropical derivative weight $p_i$, small-$\epsilon$ second-moment normalization amplifies low-probability noise hits ($p_i \ll 1$) by $p_i^{-1/2}$ (e.g., $10\times$ inflation at $p_i = 0.01$), motivating either momentum SGD or damped $\epsilon \sim \sigma_q$ combined with a $\tau=0$ consolidation phase.
 
 \end{document}

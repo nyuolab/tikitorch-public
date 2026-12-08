@@ -23,6 +23,7 @@ python -m pytest -q
 # 2. Composable route-sufficient autodiff (0 B float activations) & C++17 benchmarks
 python -m examples.closure_workflow
 python -m scripts.route_certificates.composable_benchmark --device cpu --scale standard
+python -m scripts.route_certificates.gumbel_route_ablation --device cpu --scale standard --seeds 0 1 2 3 4
 
 # 3. Documentation build, pinned evidence integrity, and provenance gate
 mkdocs build --strict
@@ -47,7 +48,12 @@ python -m scripts.route_certificates.composable_benchmark \
   --device cuda --scale standard --repeats 20 \
   --output manuscript/evidence/composable_cuda_benchmark.json
 
-# 3. Six-arm MorphSSM Pareto comparison vs. torch.compile and checkpointing
+# 3. Five-seed Gumbel-Route bits-vs.-trainability ablation on CUDA
+python -m scripts.route_certificates.gumbel_route_ablation \
+  --device cuda --scale standard --seeds 0 1 2 3 4 \
+  --output manuscript/evidence/gumbel_route_cuda_ablation.json
+
+# 4. Six-arm MorphSSM Pareto comparison vs. torch.compile and checkpointing
 python -m scripts.route_certificates.training_benchmark \
   --device cuda --optimizer adamw --adamw-eps 1e-4 \
   --output manuscript/evidence/cuda_six_arm_benchmark.json

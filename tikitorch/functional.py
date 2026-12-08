@@ -37,8 +37,13 @@ from tikitorch.autodiff.route_mode import (
     decode_signed_route,
     encode_route,
     encode_signed_route,
+    get_gumbel_hard_value,
+    get_gumbel_tau,
     get_route_storage,
     maybe_record_route,
+    next_gumbel_op_seed,
+    philox_gumbel_3d,
+    sample_centered_gumbel,
 )
 
 
@@ -194,6 +199,9 @@ def _hard_tropical_linear_forward(
     weight: torch.Tensor,
     *,
     largest: bool,
+    gumbel_tau: float = 0.0,
+    gumbel_seed: int = 0,
+    gumbel_hard_value: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Memory-bounded additive extreme and its deterministic first route.
 
@@ -245,13 +253,30 @@ def _hard_tropical_linear_forward(
                 ),
             )
             best = None
+            best_clean = None
             best_route = None
             for feature_start in range(0, in_features, feature_chunk):
                 feature_stop = min(feature_start + feature_chunk, in_features)
-                candidates = (
+                raw_candidates = (
                     flat_x[row_start:row_stop, None, feature_start:feature_stop]
                     + weight[None, out_start:out_stop, feature_start:feature_stop]
                 )
+                candidates = raw_candidates
+                if gumbel_tau > 0.0:
+                    signed_tau = gumbel_tau if largest else -gumbel_tau
+                    noise = philox_gumbel_3d(
+                        tile_rows,
+                        tile_outputs,
+                        feature_stop - feature_start,
+                        gumbel_seed,
+                        op_tag=0,
+                        row_offset=row_start,
+                        col_offset=out_start,
+                        feat_offset=feature_start,
+                        device=x.device,
+                        dtype=x.dtype,
+                    )
+                    candidates = raw_candidates + signed_tau * noise
                 if largest:
                     tile_best = candidates.amax(dim=-1)
                 else:
@@ -264,22 +289,28 @@ def _hard_tropical_linear_forward(
                 tile_positions = torch.arange(
                     feature_stop - feature_start, device=x.device
                 )
-                tile_route = torch.where(
+                local_route = torch.where(
                     (candidates == tile_best.unsqueeze(-1)) | torch.isnan(candidates),
                     tile_positions,
                     feature_stop - feature_start,
                 ).amin(dim=-1)
-                tile_route = tile_route + feature_start
+                tile_clean = (
+                    raw_candidates.gather(-1, local_route.unsqueeze(-1)).squeeze(-1)
+                    if (gumbel_tau > 0.0 and gumbel_hard_value)
+                    else tile_best
+                )
+                tile_route = local_route + feature_start
                 if best is None:
-                    best, best_route = tile_best, tile_route
+                    best, best_clean, best_route = tile_best, tile_clean, tile_route
                     continue
                 replace = tile_best > best if largest else tile_best < best
                 # torch min/max propagate NaNs and select the first NaN. Preserve
                 # that behavior when the first NaN appears in a later feature tile.
                 replace = replace | (torch.isnan(tile_best) & ~torch.isnan(best))
                 best = torch.where(replace, tile_best, best)
+                best_clean = torch.where(replace, tile_clean, best_clean)
                 best_route = torch.where(replace, tile_route, best_route)
-            output_tiles.append(best)
+            output_tiles.append(best_clean if (gumbel_tau > 0.0 and gumbel_hard_value) else best)
             route_tiles.append(best_route)
         row_outputs.append(
             output_tiles[0] if len(output_tiles) == 1 else torch.cat(output_tiles, dim=1)
@@ -304,11 +335,20 @@ def _dispatch_hard_tropical_linear_forward(
     _validate_tropical_linear_inputs(x, weight)
     in_features = weight.shape[1]
     direct_dtype = compact_index_dtype(in_features) if mode == "compact" else torch.int64
+    g_tau = get_gumbel_tau()
+    g_hard = get_gumbel_hard_value() if g_tau > 0.0 else False
+    g_seed = next_gumbel_op_seed() if g_tau > 0.0 else 0
 
     cpp = _cpp_mod()
     if cpp.can_use_cpp_cpu(x, weight):
         out, raw_route = cpp.cpp_tropical_linear_forward(
-            x, weight, largest=largest, route_dtype=direct_dtype
+            x,
+            weight,
+            largest=largest,
+            route_dtype=direct_dtype,
+            gumbel_tau=g_tau,
+            gumbel_seed=g_seed,
+            gumbel_hard_value=g_hard,
         )
         stored = encode_route(raw_route, in_features, "packed") if mode == "packed" else raw_route
         return out, stored
@@ -321,12 +361,25 @@ def _dispatch_hard_tropical_linear_forward(
         triton_b = _triton_mod()
         if triton_b.triton_available():
             out, raw_route = triton_b.triton_tropical_linear_forward(
-                x, weight, largest=largest, route_dtype=direct_dtype
+                x,
+                weight,
+                largest=largest,
+                route_dtype=direct_dtype,
+                gumbel_tau=g_tau,
+                gumbel_seed=g_seed,
+                gumbel_hard_value=g_hard,
             )
             stored = encode_route(raw_route, in_features, "packed") if mode == "packed" else raw_route
             return out, stored
 
-    out, indices = _hard_tropical_linear_forward(x, weight, largest=largest)
+    out, indices = _hard_tropical_linear_forward(
+        x,
+        weight,
+        largest=largest,
+        gumbel_tau=g_tau,
+        gumbel_seed=g_seed,
+        gumbel_hard_value=g_hard,
+    )
     stored = encode_route(indices, in_features, mode)
     return out, stored
 
@@ -583,6 +636,10 @@ def _hard_topk_forward(
         return out, route
 
     flat_x = x.reshape(rows, in_features)
+    g_tau = get_gumbel_tau()
+    g_hard = get_gumbel_hard_value() if g_tau > 0.0 else False
+    g_seed = next_gumbel_op_seed() if g_tau > 0.0 else 0
+    signed_tau = g_tau if largest else -g_tau
     chunk = min(
         out_features,
         max(1, _TROPICAL_LINEAR_CHUNK_ELEMS // max(1, rows * in_features)),
@@ -590,8 +647,23 @@ def _hard_topk_forward(
     outputs, routes = [], []
     for start in range(0, out_features, chunk):
         stop = min(start + chunk, out_features)
-        expanded = flat_x[:, None, :] + weight[None, start:stop, :]
+        raw_expanded = flat_x[:, None, :] + weight[None, start:stop, :]
+        expanded = raw_expanded
+        if g_tau > 0.0:
+            noise = philox_gumbel_3d(
+                rows,
+                stop - start,
+                in_features,
+                g_seed,
+                op_tag=0,
+                col_offset=start,
+                device=x.device,
+                dtype=x.dtype,
+            )
+            expanded = raw_expanded + signed_tau * noise
         selected, route = stable_topk(expanded, k, largest=largest, dim=-1)
+        if g_tau > 0.0 and g_hard:
+            selected = raw_expanded.gather(-1, route)
         out_tile = selected.sum(dim=-1)
         if bias is not None:
             out_tile = out_tile + bias[start:stop]
@@ -692,12 +764,23 @@ class DepthwiseMorphConv1dFn(torch.autograd.Function):
             K = weight.shape[1] // G
         taps = G * K
         r_mode = get_route_storage()
+        g_tau = get_gumbel_tau()
+        g_hard = get_gumbel_hard_value() if g_tau > 0.0 else False
+        g_seed = next_gumbel_op_seed() if g_tau > 0.0 else 0
 
         cpp = _cpp_mod()
         if G == 1 and cpp.can_use_cpp_cpu(x, weight) and (bias is None or (bias.device == x.device and bias.dtype == x.dtype)):
             direct_dtype = compact_index_dtype(taps) if r_mode == "compact" else torch.int64
             y, raw_route = cpp.cpp_morph_conv1d_forward(
-                x, weight, bias, dilation=d, largest=largest, route_dtype=direct_dtype
+                x,
+                weight,
+                bias,
+                dilation=d,
+                largest=largest,
+                route_dtype=direct_dtype,
+                gumbel_tau=g_tau,
+                gumbel_seed=g_seed,
+                gumbel_hard_value=g_hard,
             )
             route_shape = (B, C, L)
             stored = encode_route(raw_route, taps, "packed") if r_mode == "packed" else raw_route
@@ -709,10 +792,23 @@ class DepthwiseMorphConv1dFn(torch.autograd.Function):
                 + torch.arange(K - 1, -1, -1, device=x.device).unsqueeze(0) * d
             )
             windows = x_pad[:, :, indices]  # (B, C, L, K)
+            signed_tau = g_tau if largest else -g_tau
 
             if G == 1:
-                combined = windows + weight.unsqueeze(0).unsqueeze(2)
+                raw_combined = windows + weight.unsqueeze(0).unsqueeze(2)
+                combined = raw_combined
+                if g_tau > 0.0:
+                    noise = philox_gumbel_3d(
+                        B * C, L, K, g_seed, op_tag=1, device=x.device, dtype=x.dtype
+                    ).reshape(B, C, L, K)
+                    combined = raw_combined + signed_tau * noise
                 y, route = _first_extreme_last_dim(combined, largest=largest)
+                if g_tau > 0.0 and g_hard:
+                    y = torch.where(
+                        torch.isnan(y),
+                        y,
+                        raw_combined.gather(-1, route.unsqueeze(-1)).squeeze(-1),
+                    )
                 route_shape = (B, C, L)
             else:
                 n_groups = C // G
@@ -721,8 +817,20 @@ class DepthwiseMorphConv1dFn(torch.autograd.Function):
                     .permute(0, 1, 3, 2, 4)
                     .reshape(B, n_groups, L, taps)
                 )
-                combined = windows_grouped + weight.unsqueeze(0).unsqueeze(2)
+                raw_combined = windows_grouped + weight.unsqueeze(0).unsqueeze(2)
+                combined = raw_combined
+                if g_tau > 0.0:
+                    noise = philox_gumbel_3d(
+                        B * n_groups, L, taps, g_seed, op_tag=1, device=x.device, dtype=x.dtype
+                    ).reshape(B, n_groups, L, taps)
+                    combined = raw_combined + signed_tau * noise
                 y_grp, route = _first_extreme_last_dim(combined, largest=largest)
+                if g_tau > 0.0 and g_hard:
+                    y_grp = torch.where(
+                        torch.isnan(y_grp),
+                        y_grp,
+                        raw_combined.gather(-1, route.unsqueeze(-1)).squeeze(-1),
+                    )
                 route_shape = (B, n_groups, L)
                 y = y_grp.unsqueeze(2).expand(-1, -1, G, -1).reshape(B, C, L)
 
@@ -981,8 +1089,17 @@ class TropicalDotProductFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, Q, K):
         # expanded[..., i, j, d] = Q[..., i, d] + K[..., j, d]
-        expanded = Q.unsqueeze(-2) + K.unsqueeze(-3)  # (..., L_q, L_k, D)
+        raw_expanded = Q.unsqueeze(-2) + K.unsqueeze(-3)  # (..., L_q, L_k, D)
+        expanded = raw_expanded
+        g_tau = get_gumbel_tau()
+        g_hard = get_gumbel_hard_value() if g_tau > 0.0 else False
+        if g_tau > 0.0:
+            expanded = raw_expanded + g_tau * sample_centered_gumbel(
+                tuple(expanded.shape), next_gumbel_op_seed(), device=Q.device, dtype=Q.dtype
+            )
         scores, indices = expanded.max(dim=-1)         # (..., L_q, L_k)
+        if g_tau > 0.0 and g_hard:
+            scores = raw_expanded.gather(-1, indices.unsqueeze(-1)).squeeze(-1)
         mode = get_route_storage()
         dim_d = Q.shape[-1]
         stored = encode_route(indices, dim_d, mode)
@@ -1042,8 +1159,17 @@ class TropicalLInfScoreFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, Q, K):
         diff = Q.unsqueeze(-2) - K.unsqueeze(-3)         # (..., L_q, L_k, D)
-        abs_diff = diff.abs()
+        raw_abs = diff.abs()
+        abs_diff = raw_abs
+        g_tau = get_gumbel_tau()
+        g_hard = get_gumbel_hard_value() if g_tau > 0.0 else False
+        if g_tau > 0.0:
+            abs_diff = raw_abs + g_tau * sample_centered_gumbel(
+                tuple(abs_diff.shape), next_gumbel_op_seed(), device=Q.device, dtype=Q.dtype
+            )
         max_abs, indices = abs_diff.max(dim=-1)          # (..., L_q, L_k)
+        if g_tau > 0.0 and g_hard:
+            max_abs = raw_abs.gather(-1, indices.unsqueeze(-1)).squeeze(-1)
         # Sign of the winning diff: +1 if Q > K at d*, else -1.
         gathered = torch.gather(diff, -1, indices.unsqueeze(-1)).squeeze(-1)
         sign = torch.sign(gathered).to(torch.int64)
@@ -1122,8 +1248,23 @@ class TropicalHilbertScoreFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, Q, K):
         diff = Q.unsqueeze(-2) - K.unsqueeze(-3)          # (..., L_q, L_k, D)
-        max_diff, amax = diff.max(dim=-1)                 # (..., L_q, L_k)
-        min_diff, amin = diff.min(dim=-1)
+        g_tau = get_gumbel_tau()
+        g_hard = get_gumbel_hard_value() if g_tau > 0.0 else False
+        if g_tau > 0.0:
+            diff_max = diff + g_tau * sample_centered_gumbel(
+                tuple(diff.shape), next_gumbel_op_seed(), device=Q.device, dtype=Q.dtype
+            )
+            diff_min = diff - g_tau * sample_centered_gumbel(
+                tuple(diff.shape), next_gumbel_op_seed(), device=Q.device, dtype=Q.dtype
+            )
+            max_diff, amax = diff_max.max(dim=-1)
+            min_diff, amin = diff_min.min(dim=-1)
+            if g_hard:
+                max_diff = diff.gather(-1, amax.unsqueeze(-1)).squeeze(-1)
+                min_diff = diff.gather(-1, amin.unsqueeze(-1)).squeeze(-1)
+        else:
+            max_diff, amax = diff.max(dim=-1)             # (..., L_q, L_k)
+            min_diff, amin = diff.min(dim=-1)
         mode = get_route_storage()
         dim_d = Q.shape[-1]
         stored_max = encode_route(amax, dim_d, mode)
@@ -1241,8 +1382,17 @@ class TropicalValuePullFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, V, scores):
         # expanded[..., i, j, d] = V[..., j, d] + scores[..., i, j]
-        expanded = V.unsqueeze(-3) + scores.unsqueeze(-1)  # (..., L_q, L_v, D)
+        raw_expanded = V.unsqueeze(-3) + scores.unsqueeze(-1)  # (..., L_q, L_v, D)
+        expanded = raw_expanded
+        g_tau = get_gumbel_tau()
+        g_hard = get_gumbel_hard_value() if g_tau > 0.0 else False
+        if g_tau > 0.0:
+            expanded = raw_expanded + g_tau * sample_centered_gumbel(
+                tuple(expanded.shape), next_gumbel_op_seed(), device=V.device, dtype=V.dtype
+            )
         out, indices = expanded.max(dim=-2)                 # (..., L_q, D)
+        if g_tau > 0.0 and g_hard:
+            out = raw_expanded.gather(-2, indices.unsqueeze(-2)).squeeze(-2)
         mode = get_route_storage()
         lv = V.shape[-2]
         stored = encode_route(indices, lv, mode)
@@ -1453,10 +1603,17 @@ class TropicalValuePullIterTopKFn(torch.autograd.Function):
     def forward(ctx, V, scores, k, rank_bias):
         Lv = V.shape[-2]
         kk = max(1, min(int(k), Lv))
-        expanded = V.unsqueeze(-3) + scores.unsqueeze(-1)          # (...,Lq,Lv,D)
+        raw_expanded = V.unsqueeze(-3) + scores.unsqueeze(-1)          # (...,Lq,Lv,D)
+        expanded = raw_expanded
+        g_tau = get_gumbel_tau()
+        g_hard = get_gumbel_hard_value() if g_tau > 0.0 else False
+        if g_tau > 0.0:
+            expanded = raw_expanded + g_tau * sample_centered_gumbel(
+                tuple(expanded.shape), next_gumbel_op_seed(), device=V.device, dtype=V.dtype
+            )
         order = torch.argsort(expanded, dim=-2, descending=True, stable=True)
         topidx = order.narrow(-2, 0, kk)                          # (...,Lq,kk,D)
-        topvals = torch.gather(expanded, -2, topidx)             # (...,Lq,kk,D)
+        topvals = torch.gather(raw_expanded if (g_tau > 0.0 and g_hard) else expanded, -2, topidx)
         finite = torch.isfinite(topvals)
         contrib = topvals
         if rank_bias is not None:
@@ -1597,13 +1754,26 @@ class TropicalConv2dFn(torch.autograd.Function):
             x, (Kh, Kw), dilation=d, padding=p, stride=s)            # (B, P, L)
         wflat = weight.reshape(Cout, P)                              # (Cout, P)
         # combined[b, co, t, l] = patches[b, t, l] + wflat[co, t]
-        combined = patches.unsqueeze(1) + wflat.unsqueeze(0).unsqueeze(-1)  # (B,Cout,P,L)
+        raw_combined = patches.unsqueeze(1) + wflat.unsqueeze(0).unsqueeze(-1)  # (B,Cout,P,L)
+        combined = raw_combined
+        g_tau = get_gumbel_tau()
+        g_hard = get_gumbel_hard_value() if g_tau > 0.0 else False
         if mode == "dilation":
+            if g_tau > 0.0:
+                combined = raw_combined + g_tau * sample_centered_gumbel(
+                    tuple(combined.shape), next_gumbel_op_seed(), device=x.device, dtype=x.dtype
+                )
             y, idx = combined.max(dim=2)                            # (B,Cout,L)
         elif mode == "erosion":
+            if g_tau > 0.0:
+                combined = raw_combined - g_tau * sample_centered_gumbel(
+                    tuple(combined.shape), next_gumbel_op_seed(), device=x.device, dtype=x.dtype
+                )
             y, idx = combined.min(dim=2)
         else:
             raise ValueError(f"mode must be 'dilation' or 'erosion', got {mode!r}")
+        if g_tau > 0.0 and g_hard:
+            y = raw_combined.gather(2, idx.unsqueeze(2)).squeeze(2)
 
         r_mode = get_route_storage()
         stored = encode_route(idx, P, r_mode)

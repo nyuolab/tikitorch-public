@@ -57,7 +57,7 @@ runtime, training-step, or physical-hardware certificate.
 
 The repository's algorithmic checkpoints use a task-aware loader, and its two existing
 image-sequence checkpoints predate constructor-only bundle configuration. Follow the
-[model-zoo loading guide](https://github.com/nyuolab/tikitorch-public/blob/main/zoo/README.md)
+[model-zoo loading guide](https://github.com/nyuolab/tikitorch/blob/main/zoo/README.md)
 rather than assuming every historical artifact supports automatic reconstruction with
 plain `tt.load(path)`.
 

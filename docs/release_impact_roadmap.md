@@ -8,7 +8,7 @@ evidence so one cannot substitute for another.
 This is the detailed engineering roadmap; root `ROADMAP.md` is its short entry
 point. See [manuscript/README.md](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/README.md)
 for active manuscript and reproducibility commands.
-The [research plan](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/research/PLAN.md)
+The [research plan](https://github.com/nyuolab/tikitorch/blob/main/manuscript/research/PLAN.md)
 owns task-specific study design. Work below remains gated by owner, protocol
 and resource decisions; listing it here does not launch or authorize a run.
 
@@ -92,7 +92,7 @@ and repeated optimizer trajectories on the claimed accelerator stack.
 
 The default native-Inductor-gradient/AdamW comparison fails strict trajectory
 parity on the local stack, including ordinary compiled autograd. The 2026-09-09
-[diagnostic](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/research/EVIDENCE.md#adamw-numerical-diagnostic)
+[diagnostic](https://github.com/nyuolab/tikitorch/blob/main/manuscript/research/EVIDENCE.md#adamw-numerical-diagnostic)
 isolates upstream mean-reduction rounding and near-zero cancellation amplified
 by **eager** stock AdamW. Explicit `eps=1e-4` passes a bounded 20-update,
 three-seed FP32 CPU check with unchanged tolerances; default `1e-8` still fails.
@@ -212,7 +212,7 @@ environment before describing the package as release-ready.
 
 The owner has reprioritized FPGA language-model pretraining and authorized
 AWS spending below $1,000 cumulative for this continuation. The canonical
-[research plan](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/research/PLAN.md) sets a $10 first-pilot envelope
+[research plan](https://github.com/nyuolab/tikitorch/blob/main/manuscript/research/PLAN.md) sets a $10 first-pilot envelope
 and staged correctness, learning, profiling and scale gates. A GPU speedup is
 not a prerequisite: custom hardware is a primary place to test the arithmetic
 advantage. Useful quality and complete-system efficiency remain unproven.

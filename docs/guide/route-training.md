@@ -75,6 +75,48 @@ python -m scripts.route_certificates.composable_benchmark --device cpu
 python -m scripts.route_certificates.composable_benchmark --device cuda
 ```
 
+### Stateless Philox Gumbel-Route (Perturb-and-Route) smoothing
+
+Standard soft-tropical warmups (`tau * logsumexp((x + w) / tau)`) avoid early dead-unit
+starvation in deep hard-routed stacks, but re-materialize dense 3-D/4-D floating-point
+candidate tensors on the autograd graph.
+
+`tt.autodiff.gumbel_route(tau, seed=None, *, hard_value=False)` and
+`tt.autodiff.GumbelRouteScheduler` implement **stateless Perturb-and-Route smoothing**
+directly inside the C++17 CPU, Triton CUDA, and PyTorch reference forward kernels using a
+10-round counter-based Philox-4x32 bijection:
+
+- For `tau > 0`, each candidate score is perturbed in registers by centered Gumbel noise
+  `± tau * (-log(-log U) - gamma_EM)` (`+` for max-plus, `-` for min-plus).
+- When `hard_value=False` (default), the forward expectation equals the exact
+  soft-tropical `logsumexp` relaxation with variance `(pi^2 / 6) * tau^2`, and the
+  1-hot / top-$k$ scatter-add VJP is an **exact unbiased estimator** of the soft-tropical
+  local VJP with closed-form Frobenius variance
+  $\sum_{a,j} q_{aj}^2(1 - \|p_{aj}(\tau)\|_2^2) \le (1 - 1/I)\|q\|_F^2$ that vanishes as
+  `tau -> 0`. When `hard_value=True`, the forward emits uncorrupted selected scores
+  (straight-through Perturb-and-Select) with the identical unbiased local VJP.
+- Crucially, saved autograd state remains **0 B floating-point activations** and **0 B
+  saved RNG noise** (identical `compact` / `packed` route footprint to `tau = 0`).
+
+```python
+sched = tt.autodiff.GumbelRouteScheduler(
+    tau_start=0.4, tau_end=0.02, total_steps=500, schedule="cosine", base_seed=42
+)
+for step in range(500):
+    optimizer.zero_grad(set_to_none=True)
+    with tt.autodiff.route_storage("packed"), sched.context(advance=True):
+        loss = torch.nn.functional.cross_entropy(model(x), y)
+    loss.backward()
+    optimizer.step()
+```
+
+Reproduce the multi-seed bits-vs.-trainability ablation (`hard_k1` vs. `gumbel_k1` vs.
+`tropical_topk` $k \in \{2, 4, 8\}$ vs. `dense_soft_warmup`) via:
+
+```bash
+python -m scripts.route_certificates.gumbel_route_ablation --device cpu --seeds 0 1 2 3 4
+```
+
 ## Dedicated streaming MorphSSM route tapes
 
 In addition to composable autograd, TikiTorch retains the streaming MorphSSM tape path
@@ -160,7 +202,7 @@ can turn a `1e-8` gradient discrepancy into a learning-rate-sized update.
 The untimed diagnostic separates identical-input primitives, identical-logit
 loss derivatives, identical-tape VJPs, equal-gradient optimizer updates, and
 independent fresh-batch trajectories. The
-[source-bound evidence](https://github.com/nyuolab/tikitorch-public/blob/main/manuscript/research/EVIDENCE.md#adamw-numerical-diagnostic)
+[source-bound evidence](https://github.com/nyuolab/tikitorch/blob/main/manuscript/research/EVIDENCE.md#adamw-numerical-diagnostic)
 preserves a source snapshot recording both default failure and a bounded mitigation: explicit `eps=1e-4`
 passes 20 updates across three seeds and compiled autograd/packed/unpacked paths
 on the tested small FP32 CPU configuration, without changing tolerances.

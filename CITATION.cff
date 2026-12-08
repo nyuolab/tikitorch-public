@@ -7,8 +7,8 @@ type: software
 authors:
   - name: "TikiTorch Authors"
 version: 0.2.0
-repository-code: "https://github.com/nyuolab/tikitorch-public"
-url: "https://github.com/nyuolab/tikitorch-public"
+repository-code: "https://github.com/nyuolab/tikitorch"
+url: "https://github.com/nyuolab/tikitorch"
 license: GPL-3.0-or-later
 abstract: >-
   TikiTorch is a PyTorch-shaped research library for max-plus, min-plus,

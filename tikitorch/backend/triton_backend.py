@@ -38,6 +38,47 @@ def triton_available() -> bool:
 if _HAS_TRITON:
 
     @triton.jit
+    def _philox_centered_gumbel_2d(
+        seed_lo,
+        seed_hi,
+        offs_m,
+        offs_n,
+        k_idx,
+    ):
+        """Stateless 10-round Philox-4x32 centered Gumbel matching C++17 & Python."""
+        c0 = offs_m[:, None].to(tl.uint32) + tl.zeros((1, 1), dtype=tl.uint32) * offs_n[None, :].to(tl.uint32)
+        c1 = offs_n[None, :].to(tl.uint32) + tl.zeros((1, 1), dtype=tl.uint32) * offs_m[:, None].to(tl.uint32)
+        c2 = tl.full(c0.shape, k_idx >> 2, dtype=tl.uint32)
+        c3 = tl.zeros(c0.shape, dtype=tl.uint32)
+        k0 = tl.full(c0.shape, seed_lo, dtype=tl.uint32)
+        k1 = tl.full(c0.shape, seed_hi, dtype=tl.uint32)
+
+        M0 = tl.full(c0.shape, 0xD2511F53, dtype=tl.uint64)
+        M1 = tl.full(c0.shape, 0xCD9E8D57, dtype=tl.uint64)
+        W0 = tl.full(c0.shape, 0x9E3779B9, dtype=tl.uint32)
+        W1 = tl.full(c0.shape, 0xBB67AE85, dtype=tl.uint32)
+
+        for r in tl.static_range(10):
+            p0 = M0 * c0.to(tl.uint64)
+            p1 = M1 * c2.to(tl.uint64)
+            hi0 = (p0 >> 32).to(tl.uint32)
+            lo0 = p0.to(tl.uint32)
+            hi1 = (p1 >> 32).to(tl.uint32)
+            lo1 = p1.to(tl.uint32)
+            c0 = hi1 ^ c1 ^ k0
+            c1 = lo1
+            c2 = hi0 ^ c3 ^ k1
+            c3 = lo0
+            if r < 9:
+                k0 = k0 + W0
+                k1 = k1 + W1
+
+        lane = k_idx & 3
+        rnd = tl.where(lane == 0, c0, tl.where(lane == 1, c1, tl.where(lane == 2, c2, c3)))
+        u = ((rnd >> 9).to(tl.float32) + 0.5) * (1.0 / 8388608.0)
+        return -tl.log(-tl.log(u)) - 0.5772156649015329
+
+    @triton.jit
     def _tropical_linear_fwd_kernel(
         x_ptr,
         w_ptr,
@@ -52,7 +93,12 @@ if _HAS_TRITON:
         stride_wk,
         stride_om,
         stride_on,
+        signed_tau,
+        seed_lo,
+        seed_hi,
         LARGEST: tl.constexpr,
+        HAS_GUMBEL: tl.constexpr,
+        HARD_VALUE: tl.constexpr,
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
         BLOCK_K: tl.constexpr,
@@ -66,6 +112,7 @@ if _HAS_TRITON:
 
         init_val = -float("inf") if LARGEST else float("inf")
         best_val = tl.full((BLOCK_M, BLOCK_N), init_val, dtype=tl.float32)
+        best_clean = tl.full((BLOCK_M, BLOCK_N), init_val, dtype=tl.float32)
         best_idx = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.int32)
         has_nan = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.int1)
 
@@ -94,7 +141,11 @@ if _HAS_TRITON:
                     wk = tl.sum(
                         tl.where(tl.arange(0, BLOCK_K)[None, :] == kk, w_tile, 0.0), axis=1
                     )
-                    cand = xk[:, None] + wk[None, :]
+                    raw_cand = xk[:, None] + wk[None, :]
+                    cand = raw_cand
+                    if HAS_GUMBEL:
+                        g = _philox_centered_gumbel_2d(seed_lo, seed_hi, offs_m, offs_n, k_idx)
+                        cand = raw_cand + signed_tau * g
                     cand_is_nan = cand != cand
                     first_entry = k_idx == 0
                     if LARGEST:
@@ -104,13 +155,15 @@ if _HAS_TRITON:
                     # Strict inequality keeps lowest index on exact ties; first NaN sticks.
                     take = (~has_nan) & (first_entry | cand_is_nan | better)
                     best_val = tl.where(take, cand, best_val)
+                    best_clean = tl.where(take, raw_cand, best_clean)
                     best_idx = tl.where(take, k_idx, best_idx)
                     has_nan = has_nan | cand_is_nan
 
         out_ptrs = out_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on
         route_ptrs = route_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on
         mask_mn = mask_m[:, None] & mask_n[None, :]
-        tl.store(out_ptrs, best_val, mask=mask_mn)
+        final_val = best_clean if (HAS_GUMBEL and HARD_VALUE) else best_val
+        tl.store(out_ptrs, final_val, mask=mask_mn)
         tl.store(route_ptrs, best_idx, mask=mask_mn)
 
     @triton.jit
@@ -164,6 +217,9 @@ def triton_tropical_linear_forward(
     *,
     largest: bool,
     route_dtype: torch.dtype = torch.int64,
+    gumbel_tau: float = 0.0,
+    gumbel_seed: int = 0,
+    gumbel_hard_value: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """SRAM-tiled Triton CUDA forward emitting ``(out, route)``."""
     if not triton_available():
@@ -187,6 +243,12 @@ def triton_tropical_linear_forward(
     out = torch.empty((rows, out_features), dtype=torch.float32, device=x.device)
     route_i32 = torch.empty((rows, out_features), dtype=torch.int32, device=x.device)
 
+    has_gumbel = float(gumbel_tau) > 0.0
+    signed_tau = float(gumbel_tau) if largest else -float(gumbel_tau)
+    u64_seed = int(gumbel_seed) & 0xFFFFFFFFFFFFFFFF
+    seed_lo = u64_seed & 0xFFFFFFFF
+    seed_hi = (u64_seed >> 32) & 0xFFFFFFFF
+
     BLOCK_M = 32
     BLOCK_N = 32
     BLOCK_K = 32
@@ -197,7 +259,10 @@ def triton_tropical_linear_forward(
         xc.stride(0), xc.stride(1),
         wc.stride(0), wc.stride(1),
         out.stride(0), out.stride(1),
+        signed_tau, seed_lo, seed_hi,
         LARGEST=bool(largest),
+        HAS_GUMBEL=has_gumbel,
+        HARD_VALUE=bool(gumbel_hard_value),
         BLOCK_M=BLOCK_M,
         BLOCK_N=BLOCK_N,
         BLOCK_K=BLOCK_K,

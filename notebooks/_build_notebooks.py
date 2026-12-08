@@ -47,7 +47,7 @@ SETUP = code(r"""
 try:
     import tikitorch  # already installed?
 except ImportError:
-    REPO_URL = "https://github.com/nyuolab/tikitorch-public.git"
+    REPO_URL = "https://github.com/nyuolab/tikitorch.git"
     import subprocess, sys, os
     if not os.path.exists("tikitorch_repo"):
         subprocess.run(
