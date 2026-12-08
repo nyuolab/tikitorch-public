@@ -60,6 +60,43 @@ current and historical evidence separately.
   **Do not claim:** universal accuracy superiority of 1-sample `gumbel_k1` over
   multi-winner `tropical_topk` in deep non-residual stacks, or measured CUDA VRAM numbers
   from CPU runs.
+- **TT-COMP-004 (Established & Measured — FlashTropicalAttention Linear-in-$T$ Route Sufficiency, BF16/FP16 Backends, & MPS/CPU Pareto):**
+  Fused online key-block reduction (`flash_tropical_attention`, `FlashTropicalAttention`)
+  reduces backward state of Hilbert-projective, max-plus dot-product, and $L_\infty$
+  Tropical Attention from $O(B H T^2 D)$ floats (Hashemi et al., NeurIPS 2025) and
+  $O(B H T^2 \log_2 D)$ unfused score routes to `0 B` floating-point activations and
+  strictly linear-in-$T$ discrete routes of size
+  $B H T D (\lceil\log_2 T\rceil + c\lceil\log_2 D\rceil)$ bits ($c=2$ for Hilbert, $c=1$
+  for dot-product, $\lceil\log_2 3\rceil=2$ bits for $L_\infty$ sign), while executing
+  reverse accumulation in strictly $O(B H T D)$ linear time with zero forward
+  rematerialization. Both `cpp_backend` (FP32/FP64/BF16/FP16) and `triton_backend`
+  (FP32/BF16/FP16, verified across 64 tile-accurate Triton DSL simulator cases) decode
+  compact and LSB-first bit-packed routes directly in registers/SRAM during backward
+  without intermediate `int64` unpack buffers, and register opaque
+  `torch.library.custom_op` fake-tensor/autograd bindings (`custom_ops_mode`) for
+  zero-break `torch.compile(..., fullgraph=True)`. Live benchmarks
+  (`scripts/route_certificates/flash_tropical_pareto_benchmark.py`, $B=2, H=4, D=32$):
+  (a) on Apple `arm64` C++17 CPU, `flash_tropical_attention` (`packed`) cuts
+  Saved+Workspace bytes at $T=1024$ from `1,107,820,544 B` (BF16 `hashemi_dense_4d`, OOM
+  at $>2.14\text{ GB}$ in FP32) and `1,110,441,984 B` (`hashemi_checkpointed`, `988.98 ms`)
+  to `655,360 B` (`1,690x–3,277x` smaller, `90.57 ms` = `10.9x` faster than FP32
+  checkpointing), and scales to $T=4096$ in `2,883,584 B` (`2.75 MB`, `11,916x` below
+  FP32 dense's `34.36 GB` and `5,958x` below BF16 dense's `17.18 GB`); (b) on Apple
+  Silicon Unified GPU (`mps`, FP16), `flash_tropical_attention` reduces live mid-step
+  Metal GPU VRAM delta (`torch.mps.current_allocated_memory()`) at $T=1024$ from
+  `1,107,820,544 B` (`1.11 GB`) to `1,572,864 B` (`1.57 MB`, `704x` lower GPU VRAM) and
+  runs at $T=2048$ (`2.82 MB` GPU VRAM) where dense and checkpointed arms OOM; (c) on
+  `TropicalMLP(D=256, L=4)` in BF16 ($p=16$), packed routes (`74,752 B`, `5.19 ms`) still
+  beat BF16 layer-boundary checkpointing (`106,496 B`, `16.70 ms`) in both saved state
+  (`1.42x` smaller) and step time (`3.22x` faster).
+  **Evidence:** `manuscript/evidence/flash_tropical_pareto_cpu_2026-12-08.json`,
+  `manuscript/evidence/flash_tropical_pareto_mps_2026-12-08.json`,
+  `scripts/route_certificates/flash_tropical_pareto_benchmark.py`,
+  `tests/test_flash_tropical.py`.
+  **Do not claim:** dedicated NVIDIA A100/H100 `torch.cuda.max_memory_allocated()` or
+  hardware Triton wall-clock numbers until `--device cuda` is executed on Linux CUDA
+  hardware (keep CPU C++17, MPS GPU, and tile-simulated Triton verification clearly
+  labeled).
 
 ## Repository identity
 

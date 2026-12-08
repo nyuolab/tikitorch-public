@@ -6,6 +6,7 @@ import torch.nn as nn
 
 from tikitorch.functional import (
     _validate_temperature,
+    flash_tropical_attention,
     tropical_asym_score,
     tropical_dot_product,
     tropical_hilbert_score,
@@ -36,7 +37,7 @@ from .linear import (
 from .norm import _make_norm
 
 __all__ = [
-    "TropicalAttention", "TropicalShiftAttention",
+    "TropicalAttention", "FlashTropicalAttention", "TropicalShiftAttention",
     "TropicalTransformerBlock", "TropicalRouter", "MoTEBlock",
 ]
 
@@ -216,7 +217,8 @@ class TropicalAttention(nn.Module):
                  agg_topk_k: int = 2,
                  n_hops: int = 1,
                  sink_eps: float = 1.0,
-                 sink_iters: int = 5):
+                 sink_iters: int = 5,
+                 use_flash: bool = False):
         super().__init__()
         if n_heads < 1:
             raise ValueError(f"n_heads must be positive, got {n_heads}")
@@ -278,6 +280,7 @@ class TropicalAttention(nn.Module):
         # + #normalization iterations. train soft transport -> deploy hard permutation.
         self.sink_eps = sink_eps
         self.sink_iters = sink_iters
+        self.use_flash = bool(use_flash)
         # Closed learnable per-rank additive offset for iter_topk (b_0 := 0).
         self.rank_bias = (nn.Parameter(torch.zeros(agg_topk_k))
                           if agg_variant == "iter_topk" else None)
@@ -344,25 +347,30 @@ class TropicalAttention(nn.Module):
             v = self.v_proj(x).reshape(B, L, H, Dh).transpose(1, 2)
         # q, k, v: (B, H, L, Dh)
 
-        scores = _tropical_score(q, k, self.score_variant, self.tau)
-        # scores: (B, H, L, L) — non-separable, depends on both Q and K. Causal
-        # masking is applied INSIDE _tropical_aggregate so it is semiring-correct
-        # (max-plus masks with -inf; min-plus must mask with +inf, else min picks
-        # the masked key).
-        # Value routing. Single-hop (n_hops<=1) = the historical 1-hop pull. Multi-
-        # hop = Bellman-Ford diffusion: H^(t+1) = max(H^(t), max_j(S[i,j]+H^(t)[j,d]))
-        # over a FIXED content graph S, so token i receives the best path of length
-        # <= n_hops from any j (purely max-plus all-pairs routing). The max(H,.)
-        # self-loop is an always-alive residual gradient path; S is shared across
-        # hops so its gradient accumulates over every relaxation.
-        h = v
-        for _hop in range(max(1, self.n_hops)):
-            pull = _tropical_aggregate(h, scores, self.agg_variant, self.tau,
-                                       self.agg_topk_k, self.rank_bias, self.value_topk_k,
-                                       causal=causal_mask,
-                                       sink_eps=self.sink_eps, sink_iters=self.sink_iters)
-            h = pull if self.n_hops <= 1 else torch.maximum(h, pull)
-        out = h
+        if (
+            self.use_flash
+            and self.tau == 0.0
+            and self.n_hops <= 1
+            and self.value_topk_k <= 1
+            and self.score_variant in ("hilbert", "dot_product", "l_inf")
+            and self.agg_variant in ("argmax", "min", "maxmin")
+        ):
+            out = flash_tropical_attention(
+                q, k, v,
+                score_variant=self.score_variant,
+                agg_variant=self.agg_variant,
+                causal=causal_mask,
+            )
+        else:
+            scores = _tropical_score(q, k, self.score_variant, self.tau)
+            h = v
+            for _hop in range(max(1, self.n_hops)):
+                pull = _tropical_aggregate(h, scores, self.agg_variant, self.tau,
+                                           self.agg_topk_k, self.rank_bias, self.value_topk_k,
+                                           causal=causal_mask,
+                                           sink_eps=self.sink_eps, sink_iters=self.sink_iters)
+                h = pull if self.n_hops <= 1 else torch.maximum(h, pull)
+            out = h
         # out: (B, H, L, Dh) — each (i, d) picks its own j* (or its k best).
 
         out = out.transpose(1, 2).reshape(B, L, D)
@@ -371,6 +379,48 @@ class TropicalAttention(nn.Module):
         else:
             out = self.out_proj(out)
         return out
+
+
+class FlashTropicalAttention(TropicalAttention):
+    """SRAM/register-tiled projective Tropical Attention module (Hashemi et al., 2025).
+
+    Convenience subclass of :class:`TropicalAttention` defaulting to the Hilbert
+    projective metric (``score_variant="hilbert"``) and fused online key-block
+    reduction (``use_flash=True``), retaining **0 B float activations** and
+    ``O(B * H * L * D_head)`` linear-in-length discrete routes without materializing
+    ``O(B * H * L^2 * D_head)`` 4-D tensors or ``O(B * H * L^2)`` score matrices.
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int,
+        dropout: float = 0.0,
+        tau: float = 0.0,
+        use_standard_proj: bool = False,
+        score_variant: str = "hilbert",
+        proj_variant: str = "dilation",
+        proj_d_intermediate=None,
+        proj_topk_k: int = 4,
+        proj_init_identity: bool = False,
+        agg_variant: str = "argmax",
+    ):
+        super().__init__(
+            d_model=d_model,
+            n_heads=n_heads,
+            dropout=dropout,
+            tau=tau,
+            use_standard_proj=use_standard_proj,
+            score_variant=score_variant,
+            proj_variant=proj_variant,
+            proj_d_intermediate=proj_d_intermediate,
+            proj_topk_k=proj_topk_k,
+            value_topk_k=1,
+            proj_init_identity=proj_init_identity,
+            agg_variant=agg_variant,
+            n_hops=1,
+            use_flash=True,
+        )
 
 
 class TropicalShiftAttention(nn.Module):
@@ -415,7 +465,8 @@ class TropicalShiftAttention(nn.Module):
     def __init__(self, d_model: int, n_heads: int, max_seq_len: int,
                  tau: float = 0.0, score_variant: str = "dot_product",
                  shift_mode: str = "free",
-                 agg_variant: str = "argmax", agg_topk_k: int = 2):
+                 agg_variant: str = "argmax", agg_topk_k: int = 2,
+                 use_flash: bool = False):
         super().__init__()
         if n_heads < 1:
             raise ValueError(f"n_heads must be positive, got {n_heads}")
@@ -444,6 +495,7 @@ class TropicalShiftAttention(nn.Module):
         self.shift_mode = shift_mode
         self.agg_variant = agg_variant
         self.agg_topk_k = agg_topk_k
+        self.use_flash = bool(use_flash)
         self.rank_bias = (nn.Parameter(torch.zeros(agg_topk_k))
                           if agg_variant == "iter_topk" else None)
 
@@ -485,11 +537,23 @@ class TropicalShiftAttention(nn.Module):
         v = x.reshape(B, L, H, Dh).transpose(1, 2)
         # q, k, v: (B, H, L, Dh)
 
-        scores = _tropical_score(q, k, self.score_variant, self.tau)
-
-        out = _tropical_aggregate(v, scores, self.agg_variant, self.tau,
-                                  self.agg_topk_k, self.rank_bias, value_topk_k=1,
-                                  causal=causal_mask)
+        if (
+            self.use_flash
+            and self.tau == 0.0
+            and self.score_variant in ("hilbert", "dot_product", "l_inf")
+            and self.agg_variant in ("argmax", "min", "maxmin")
+        ):
+            out = flash_tropical_attention(
+                q, k, v,
+                score_variant=self.score_variant,
+                agg_variant=self.agg_variant,
+                causal=causal_mask,
+            )
+        else:
+            scores = _tropical_score(q, k, self.score_variant, self.tau)
+            out = _tropical_aggregate(v, scores, self.agg_variant, self.tau,
+                                      self.agg_topk_k, self.rank_bias, value_topk_k=1,
+                                      causal=causal_mask)
         # No out-projection — the head/output stage in the surrounding model
         # consumes the attention output directly.
         return out.transpose(1, 2).reshape(B, L, D)
@@ -509,7 +573,8 @@ class TropicalTransformerBlock(nn.Module):
                  score_variant: str = "dot_product",
                  shift_mode: str = "free", norm_type: str = "tropical",
                  proj_init_identity: bool = False,
-                 agg_variant: str = "argmax", agg_topk_k: int = 2):
+                 agg_variant: str = "argmax", agg_topk_k: int = 2,
+                 use_flash: bool = False):
         super().__init__()
         self.norm1 = _make_norm(norm_type, d_model)
         if use_shift_attn:
@@ -520,12 +585,14 @@ class TropicalTransformerBlock(nn.Module):
                 tau=tau, score_variant=score_variant,
                 shift_mode=shift_mode,
                 agg_variant=agg_variant, agg_topk_k=agg_topk_k,
+                use_flash=use_flash,
             )
         else:
             self.attn = TropicalAttention(d_model, n_heads, dropout=dropout, tau=tau,
                                           score_variant=score_variant,
                                           proj_init_identity=proj_init_identity,
-                                          agg_variant=agg_variant, agg_topk_k=agg_topk_k)
+                                          agg_variant=agg_variant, agg_topk_k=agg_topk_k,
+                                          use_flash=use_flash)
         self.norm2 = _make_norm(norm_type, d_model)
 
         # Tropical FFN: Dilation (max-plus) -> Erosion (min-plus) = tropical rational

@@ -31,6 +31,7 @@ import numbers
 
 import torch
 
+from tikitorch.autodiff.packed_tape import bits_for_cardinality
 from tikitorch.autodiff.route_mode import (
     compact_index_dtype,
     decode_route,
@@ -55,6 +56,11 @@ def _cpp_mod():
 def _triton_mod():
     from tikitorch.backend import triton_backend
     return triton_backend
+
+
+def _custom_ops_mod():
+    from tikitorch.backend import custom_ops
+    return custom_ops
 
 __all__ = [
     # min-plus (erosion) linear
@@ -115,6 +121,9 @@ __all__ = [
     "tropical_softmax_value_pull_iter_topk",
     "tropical_value_pull_min",
     "tropical_softmax_value_pull_min",
+    # SRAM-tiled fused FlashTropicalAttention (O(B*H*T*D) route state, linear-time bwd)
+    "FlashTropicalAttentionFn",
+    "flash_tropical_attention",
     # morphological 2D convolution & pooling (route-sufficient)
     "TropicalConv2dFn",
     "tropical_conv2d",
@@ -353,24 +362,19 @@ def _dispatch_hard_tropical_linear_forward(
         stored = encode_route(raw_route, in_features, "packed") if mode == "packed" else raw_route
         return out, stored
 
-    if (
-        x.device.type == "cuda"
-        and x.dtype == torch.float32
-        and not cpp._bypass_native()
-    ):
-        triton_b = _triton_mod()
-        if triton_b.triton_available():
-            out, raw_route = triton_b.triton_tropical_linear_forward(
-                x,
-                weight,
-                largest=largest,
-                route_dtype=direct_dtype,
-                gumbel_tau=g_tau,
-                gumbel_seed=g_seed,
-                gumbel_hard_value=g_hard,
-            )
-            stored = encode_route(raw_route, in_features, "packed") if mode == "packed" else raw_route
-            return out, stored
+    triton_b = _triton_mod()
+    if triton_b.can_use_triton_cuda(x, weight):
+        out, raw_route = triton_b.triton_tropical_linear_forward(
+            x,
+            weight,
+            largest=largest,
+            route_dtype=direct_dtype,
+            gumbel_tau=g_tau,
+            gumbel_seed=g_seed,
+            gumbel_hard_value=g_hard,
+        )
+        stored = encode_route(raw_route, in_features, "packed") if mode == "packed" else raw_route
+        return out, stored
 
     out, indices = _hard_tropical_linear_forward(
         x,
@@ -392,16 +396,34 @@ def _hard_tropical_linear_backward(
     rows = ctx.rows
     need_x = ctx.needs_input_grad[0]
     need_w = ctx.needs_input_grad[1]
+    is_packed = ctx.route_mode == "packed"
+    bw = bits_for_cardinality(ctx.in_features) if is_packed else 0
 
     cpp = _cpp_mod()
     if cpp.can_use_cpp_cpu(grad_output):
-        route_for_cpp = (
-            decode_route(stored_route, ctx.in_features, ctx.route_shape, "packed")
-            if ctx.route_mode == "packed"
-            else stored_route
-        )
         grad_x, grad_weight = cpp.cpp_tropical_linear_backward(
-            grad_output, route_for_cpp, ctx.in_features, need_x=need_x, need_w=need_w
+            grad_output,
+            stored_route,
+            ctx.in_features,
+            need_x=need_x,
+            need_w=need_w,
+            is_packed=is_packed,
+            bit_width=bw,
+        )
+        if grad_x is not None:
+            grad_x = grad_x.reshape(ctx.input_shape)
+        return grad_x, grad_weight
+
+    triton_b = _triton_mod()
+    if triton_b.can_use_triton_cuda(grad_output):
+        grad_x, grad_weight = triton_b.triton_tropical_linear_backward(
+            grad_output,
+            stored_route,
+            ctx.in_features,
+            need_x=need_x,
+            need_w=need_w,
+            is_packed=is_packed,
+            bit_width=bw,
         )
         if grad_x is not None:
             grad_x = grad_x.reshape(ctx.input_shape)
@@ -471,7 +493,12 @@ class TropicalLinearFn(torch.autograd.Function):
         return _hard_tropical_linear_backward(ctx, grad_output)
 
 
-tropical_linear = TropicalLinearFn.apply
+def tropical_linear(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    """Route-sufficient hard min-plus projection ``y_j = min_i(x_i + W[j,i])``."""
+    cops = _custom_ops_mod()
+    if cops.get_use_custom_ops():
+        return cops.custom_tropical_linear(x, weight, largest=False)
+    return TropicalLinearFn.apply(x, weight)
 
 
 # ---------------------------------------------------------------------------
@@ -539,7 +566,12 @@ class TropicalDilationFn(torch.autograd.Function):
         return _hard_tropical_linear_backward(ctx, grad_output)
 
 
-tropical_dilation = TropicalDilationFn.apply
+def tropical_dilation(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    """Route-sufficient hard max-plus dilation ``y_j = max_i(x_i + W[j,i])``."""
+    cops = _custom_ops_mod()
+    if cops.get_use_custom_ops():
+        return cops.custom_tropical_linear(x, weight, largest=True)
+    return TropicalDilationFn.apply(x, weight)
 
 
 # ---------------------------------------------------------------------------
@@ -769,9 +801,26 @@ class DepthwiseMorphConv1dFn(torch.autograd.Function):
         g_seed = next_gumbel_op_seed() if g_tau > 0.0 else 0
 
         cpp = _cpp_mod()
-        if G == 1 and cpp.can_use_cpp_cpu(x, weight) and (bias is None or (bias.device == x.device and bias.dtype == x.dtype)):
+        triton_b = _triton_mod()
+        bias_tensors = (bias,) if bias is not None else ()
+        if G == 1 and cpp.can_use_cpp_cpu(x, weight, *bias_tensors):
             direct_dtype = compact_index_dtype(taps) if r_mode == "compact" else torch.int64
             y, raw_route = cpp.cpp_morph_conv1d_forward(
+                x,
+                weight,
+                bias,
+                dilation=d,
+                largest=largest,
+                route_dtype=direct_dtype,
+                gumbel_tau=g_tau,
+                gumbel_seed=g_seed,
+                gumbel_hard_value=g_hard,
+            )
+            route_shape = (B, C, L)
+            stored = encode_route(raw_route, taps, "packed") if r_mode == "packed" else raw_route
+        elif G == 1 and triton_b.can_use_triton_cuda(x, weight, *bias_tensors):
+            direct_dtype = compact_index_dtype(taps) if r_mode == "compact" else torch.int64
+            y, raw_route = triton_b.triton_morph_conv1d_forward(
                 x,
                 weight,
                 bias,
@@ -860,15 +909,33 @@ class DepthwiseMorphConv1dFn(torch.autograd.Function):
             else None
         )
 
+        is_packed = ctx.route_mode == "packed"
+        bw = bits_for_cardinality(taps) if is_packed else 0
         cpp = _cpp_mod()
         if G == 1 and cpp.can_use_cpp_cpu(grad_output):
-            route_for_cpp = (
-                decode_route(stored_route, taps, ctx.route_shape, "packed")
-                if ctx.route_mode == "packed"
-                else stored_route
-            )
             grad_x, grad_weight = cpp.cpp_morph_conv1d_backward(
-                grad_output, route_for_cpp, K, dilation=d, need_x=need_x, need_w=need_w
+                grad_output,
+                stored_route,
+                K,
+                dilation=d,
+                need_x=need_x,
+                need_w=need_w,
+                is_packed=is_packed,
+                bit_width=bw,
+            )
+            return grad_x, grad_weight, grad_bias, None, None, None
+
+        triton_b = _triton_mod()
+        if G == 1 and triton_b.can_use_triton_cuda(grad_output):
+            grad_x, grad_weight = triton_b.triton_morph_conv1d_backward(
+                grad_output,
+                stored_route,
+                K,
+                dilation=d,
+                need_x=need_x,
+                need_w=need_w,
+                is_packed=is_packed,
+                bit_width=bw,
             )
             return grad_x, grad_weight, grad_bias, None, None, None
 
@@ -1707,6 +1774,627 @@ def tropical_softmax_value_pull_iter_topk(V: torch.Tensor, scores: torch.Tensor,
             # re-pick the same key). w~1 at the winner -> ~ -inf there, ~0 elsewhere.
             m = m + torch.log1p(-w.clamp(max=1.0 - eps))
     return total
+
+
+# ---------------------------------------------------------------------------
+# SRAM-Tiled / Register-Tiled Fused FlashTropicalAttention
+# ---------------------------------------------------------------------------
+#
+# Standard PyTorch implementations of projective Tropical Attention (Hashemi et al.,
+# NeurIPS 2025) broadcast Q and K into an O(B * H * L_q * L_k * D) 4-D tensor and
+# materialize an O(B * H * L_q * L_k) score matrix. Even unfused route-sufficient
+# composition retains O(B * H * L_q * L_k * log2(D)) score routes.
+#
+# Because value aggregation out[i, d] = ext_j (V[j, d] + S[i, j]) routes cotangents
+# exclusively through the winning key j*(i, d), non-winning (i, j) score pairs never
+# participate in backward. Tiling (Q_i, K_j, V_j) online over key blocks therefore:
+#   1. Eliminates both 4-D (L_q, L_k, D) and 2-D (L_q, L_k) HBM materialization,
+#   2. Retains 0 B floating-point activations and strictly O(B * H * L_q * D)
+#      linear-in-T discrete routes (j*, d1*, [d2*]), and
+#   3. Executes backward in strictly O(B * H * L_q * D) linear time without any
+#      O(T^2 * D) forward recomputation.
+
+_FLASH_ATTN_SCORE_VARIANTS = ("hilbert", "dot_product", "l_inf")
+_FLASH_ATTN_AGG_VARIANTS = ("argmax", "min", "maxmin")
+_FLASH_ATTN_TILE_Q = 32
+_FLASH_ATTN_TILE_K = 32
+
+
+def _validate_flash_tropical_attention_inputs(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    score_variant: str,
+    agg_variant: str,
+) -> tuple[tuple[int, ...], int, int, int, int]:
+    if q.ndim < 2 or k.ndim != q.ndim or v.ndim != q.ndim:
+        raise ValueError(
+            f"q, k, v must have matching rank >= 2 (..., L, D), got {q.shape}, {k.shape}, {v.shape}"
+        )
+    if q.shape[:-2] != k.shape[:-2] or q.shape[:-2] != v.shape[:-2]:
+        raise ValueError(
+            f"q, k, v leading dimensions must match, got {q.shape[:-2]}, {k.shape[:-2]}, {v.shape[:-2]}"
+        )
+    lq, dim_d = q.shape[-2], q.shape[-1]
+    lk = k.shape[-2]
+    if v.shape[-2] != lk:
+        raise ValueError(f"k and v sequence lengths must match, got {lk} and {v.shape[-2]}")
+    if k.shape[-1] != dim_d or v.shape[-1] != dim_d:
+        raise ValueError(f"q, k, v head dimensions must match, got {dim_d}, {k.shape[-1]}, {v.shape[-1]}")
+    if dim_d == 0 or lk == 0:
+        raise ValueError(f"FlashTropicalAttention requires Lk >= 1 and D >= 1, got Lk={lk}, D={dim_d}")
+    if q.device != k.device or q.device != v.device:
+        raise RuntimeError(f"q, k, v must share a device, got {q.device}, {k.device}, {v.device}")
+    if q.dtype != k.dtype or q.dtype != v.dtype:
+        raise RuntimeError(f"q, k, v must share a dtype, got {q.dtype}, {k.dtype}, {v.dtype}")
+    if score_variant not in _FLASH_ATTN_SCORE_VARIANTS:
+        raise ValueError(
+            f"score_variant must be one of {_FLASH_ATTN_SCORE_VARIANTS}, got {score_variant!r}"
+        )
+    if agg_variant not in _FLASH_ATTN_AGG_VARIANTS:
+        raise ValueError(
+            f"agg_variant must be one of {_FLASH_ATTN_AGG_VARIANTS}, got {agg_variant!r}"
+        )
+    bh = 1
+    for d in q.shape[:-2]:
+        bh *= d
+    return q.shape[:-2], bh, lq, lk, dim_d
+
+
+def _chunked_flash_tropical_attention_forward(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    score_variant: str,
+    agg_largest: bool,
+    causal: bool,
+    gumbel_tau: float = 0.0,
+    seed_s1: int = 0,
+    seed_s2: int = 0,
+    seed_pull: int = 0,
+    gumbel_hard_value: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    """2-D tiled zero-4D/zero-score-matrix PyTorch fallback (MPS / compile / audit / FP64)."""
+    leading, bh, lq, lk, dim_d = _validate_flash_tropical_attention_inputs(
+        q, k, v, score_variant, "argmax" if agg_largest else "min"
+    )
+    out_shape = (*leading, lq, dim_d)
+    need_d2 = score_variant in ("hilbert", "l_inf")
+    if bh == 0 or lq == 0:
+        return (
+            q.new_empty(out_shape),
+            torch.empty(out_shape, dtype=torch.long, device=q.device),
+            torch.empty(out_shape, dtype=torch.long, device=q.device),
+            torch.empty(out_shape, dtype=torch.long, device=q.device) if need_d2 else None,
+        )
+
+    qf = q.reshape(bh, lq, dim_d)
+    kf = k.reshape(bh, lk, dim_d)
+    vf = v.reshape(bh, lk, dim_d)
+    has_gumbel = gumbel_tau > 0.0
+    pull_signed_tau = gumbel_tau if agg_largest else -gumbel_tau
+    causal_fill = float("-inf") if agg_largest else float("inf")
+
+    q_chunks_out = []
+    q_chunks_rj = []
+    q_chunks_rd1 = []
+    q_chunks_rd2 = []
+
+    for q_start in range(0, lq, _FLASH_ATTN_TILE_Q):
+        q_stop = min(lq, q_start + _FLASH_ATTN_TILE_Q)
+        tq = q_stop - q_start
+        q_tile = qf[:, q_start:q_stop, :]  # (bh, tq, D)
+        j_limit = min(lk, q_stop) if causal else lk
+
+        best_val = None
+        best_clean = None
+        best_j = None
+        best_d1 = None
+        best_d2 = None
+
+        for k_start in range(0, j_limit, _FLASH_ATTN_TILE_K):
+            k_stop = min(j_limit, k_start + _FLASH_ATTN_TILE_K)
+            tk = k_stop - k_start
+            k_tile = kf[:, k_start:k_stop, :]  # (bh, tk, D)
+            v_tile = vf[:, k_start:k_stop, :]  # (bh, tk, D)
+
+            if score_variant == "hilbert":
+                diff = q_tile.unsqueeze(2) - k_tile.unsqueeze(1)  # (bh, tq, tk, D)
+                diff_max = diff
+                diff_min = diff
+                if has_gumbel:
+                    g1 = torch.stack(
+                        [
+                            philox_gumbel_3d(
+                                tq, tk, dim_d, seed_s1,
+                                op_tag=2, row_offset=b_idx * lq + q_start, col_offset=k_start,
+                                device=q.device, dtype=q.dtype,
+                            )
+                            for b_idx in range(bh)
+                        ],
+                        dim=0,
+                    )
+                    g2 = torch.stack(
+                        [
+                            philox_gumbel_3d(
+                                tq, tk, dim_d, seed_s2,
+                                op_tag=3, row_offset=b_idx * lq + q_start, col_offset=k_start,
+                                device=q.device, dtype=q.dtype,
+                            )
+                            for b_idx in range(bh)
+                        ],
+                        dim=0,
+                    )
+                    diff_max = diff + gumbel_tau * g1
+                    diff_min = diff - gumbel_tau * g2
+                max_v, d1_ij = _first_extreme_last_dim(diff_max, largest=True)
+                min_v, d2_ij = _first_extreme_last_dim(diff_min, largest=False)
+                if has_gumbel and gumbel_hard_value:
+                    max_c = diff.gather(-1, d1_ij.unsqueeze(-1)).squeeze(-1)
+                    min_c = diff.gather(-1, d2_ij.unsqueeze(-1)).squeeze(-1)
+                    s_tile = torch.where(
+                        torch.isnan(max_v) | torch.isnan(min_v),
+                        min_v - max_v,
+                        min_c - max_c,
+                    )
+                else:
+                    s_tile = min_v - max_v
+            elif score_variant == "dot_product":
+                sums = q_tile.unsqueeze(2) + k_tile.unsqueeze(1)
+                sums_p = sums
+                if has_gumbel:
+                    g1 = torch.stack(
+                        [
+                            philox_gumbel_3d(
+                                tq, tk, dim_d, seed_s1,
+                                op_tag=2, row_offset=b_idx * lq + q_start, col_offset=k_start,
+                                device=q.device, dtype=q.dtype,
+                            )
+                            for b_idx in range(bh)
+                        ],
+                        dim=0,
+                    )
+                    sums_p = sums + gumbel_tau * g1
+                s_v, d1_ij = _first_extreme_last_dim(sums_p, largest=True)
+                if has_gumbel and gumbel_hard_value:
+                    s_c = sums.gather(-1, d1_ij.unsqueeze(-1)).squeeze(-1)
+                    s_tile = torch.where(torch.isnan(s_v), s_v, s_c)
+                else:
+                    s_tile = s_v
+                d2_ij = None
+            else:
+                diff = q_tile.unsqueeze(2) - k_tile.unsqueeze(1)
+                raw_abs = diff.abs()
+                abs_p = raw_abs
+                if has_gumbel:
+                    g1 = torch.stack(
+                        [
+                            philox_gumbel_3d(
+                                tq, tk, dim_d, seed_s1,
+                                op_tag=2, row_offset=b_idx * lq + q_start, col_offset=k_start,
+                                device=q.device, dtype=q.dtype,
+                            )
+                            for b_idx in range(bh)
+                        ],
+                        dim=0,
+                    )
+                    abs_p = raw_abs + gumbel_tau * g1
+                a_v, d1_ij = _first_extreme_last_dim(abs_p, largest=True)
+                win_diff = diff.gather(-1, d1_ij.unsqueeze(-1)).squeeze(-1)
+                d2_ij = torch.where(
+                    win_diff > 0,
+                    torch.full_like(d1_ij, 2),
+                    torch.where(win_diff < 0, torch.zeros_like(d1_ij), torch.ones_like(d1_ij)),
+                )
+                if has_gumbel and gumbel_hard_value:
+                    a_c = raw_abs.gather(-1, d1_ij.unsqueeze(-1)).squeeze(-1)
+                    s_tile = torch.where(torch.isnan(a_v), -a_v, -a_c)
+                else:
+                    s_tile = -a_v
+
+            raw_cand = v_tile.unsqueeze(1) + s_tile.unsqueeze(-1)  # (bh, tq, tk, D)
+            cand = raw_cand
+            if has_gumbel:
+                gp = torch.stack(
+                    [
+                        philox_gumbel_3d(
+                            tq, tk, dim_d, seed_pull,
+                            op_tag=4, row_offset=b_idx * lq + q_start, col_offset=k_start,
+                            device=q.device, dtype=q.dtype,
+                        )
+                        for b_idx in range(bh)
+                    ],
+                    dim=0,
+                )
+                cand = raw_cand + pull_signed_tau * gp
+
+            if causal:
+                q_pos = torch.arange(q_start, q_stop, device=q.device).unsqueeze(1)
+                k_pos = torch.arange(k_start, k_stop, device=q.device).unsqueeze(0)
+                c_mask = (k_pos > q_pos).unsqueeze(0).unsqueeze(-1)  # (1, tq, tk, 1)
+                cand = cand.masked_fill(c_mask, causal_fill)
+                raw_cand = raw_cand.masked_fill(c_mask, causal_fill)
+
+            # Reduce across tk (dim=2) with lowest-index tie-breaking via last-dim transpose.
+            tile_best, local_j = _first_extreme_last_dim(cand.transpose(2, 3), largest=agg_largest)
+            tile_clean = (
+                raw_cand.transpose(2, 3).gather(-1, local_j.unsqueeze(-1)).squeeze(-1)
+                if (has_gumbel and gumbel_hard_value)
+                else tile_best
+            )
+            tile_j = local_j + k_start
+            tile_d1 = d1_ij.gather(2, local_j)
+            tile_d2 = d2_ij.gather(2, local_j) if d2_ij is not None else None
+
+            if best_val is None:
+                best_val = tile_best
+                best_clean = tile_clean
+                best_j = tile_j
+                best_d1 = tile_d1
+                best_d2 = tile_d2
+                continue
+
+            if causal:
+                # Keys strictly in the future (k_pos > q_pos) must never overwrite valid earlier keys,
+                # even if a future masked position contained NaN before masking.
+                valid_any = (k_start <= torch.arange(q_start, q_stop, device=q.device)).view(1, tq, 1)
+            else:
+                valid_any = True
+
+            better = (tile_best > best_val) if agg_largest else (tile_best < best_val)
+            replace = (better | (torch.isnan(tile_best) & ~torch.isnan(best_val))) & valid_any
+            best_val = torch.where(replace, tile_best, best_val)
+            best_clean = torch.where(replace, tile_clean, best_clean)
+            best_j = torch.where(replace, tile_j, best_j)
+            best_d1 = torch.where(replace, tile_d1, best_d1)
+            if best_d2 is not None and tile_d2 is not None:
+                best_d2 = torch.where(replace, tile_d2, best_d2)
+
+        assert best_val is not None and best_clean is not None and best_j is not None and best_d1 is not None
+        final_q = (
+            torch.where(torch.isnan(best_val), best_val, best_clean)
+            if (has_gumbel and gumbel_hard_value)
+            else best_val
+        )
+        q_chunks_out.append(final_q)
+        q_chunks_rj.append(best_j)
+        q_chunks_rd1.append(best_d1)
+        if need_d2:
+            assert best_d2 is not None
+            q_chunks_rd2.append(best_d2)
+
+    out = (q_chunks_out[0] if len(q_chunks_out) == 1 else torch.cat(q_chunks_out, dim=1)).reshape(out_shape)
+    rj = (q_chunks_rj[0] if len(q_chunks_rj) == 1 else torch.cat(q_chunks_rj, dim=1)).reshape(out_shape)
+    rd1 = (q_chunks_rd1[0] if len(q_chunks_rd1) == 1 else torch.cat(q_chunks_rd1, dim=1)).reshape(out_shape)
+    rd2 = (
+        (q_chunks_rd2[0] if len(q_chunks_rd2) == 1 else torch.cat(q_chunks_rd2, dim=1)).reshape(out_shape)
+        if need_d2
+        else None
+    )
+    return out, rj, rd1, rd2
+
+
+def _dispatch_flash_tropical_attention_forward(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    score_variant: str,
+    agg_largest: bool,
+    causal: bool,
+    mode: str,
+    gumbel_tau: float,
+    seed_s1: int,
+    seed_s2: int,
+    seed_pull: int,
+    gumbel_hard_value: bool,
+    allow_compiling: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    lk = k.shape[-2]
+    dim_d = q.shape[-1]
+    d2_card = dim_d if score_variant == "hilbert" else 3
+    rj_dt = compact_index_dtype(lk) if mode == "compact" else torch.int64
+    rd1_dt = compact_index_dtype(dim_d) if mode == "compact" else torch.int64
+    rd2_dt = (compact_index_dtype(d2_card) if mode == "compact" else torch.int64)
+
+    cpp = _cpp_mod()
+    if cpp.can_use_cpp_cpu(q, k, v, allow_compiling=allow_compiling):
+        out, rj, rd1, rd2 = cpp.cpp_flash_tropical_attention_forward(
+            q, k, v,
+            score_variant=score_variant,
+            agg_largest=agg_largest,
+            causal=causal,
+            route_j_dtype=rj_dt,
+            route_d1_dtype=rd1_dt,
+            route_d2_dtype=rd2_dt,
+            gumbel_tau=gumbel_tau,
+            seed_s1=seed_s1,
+            seed_s2=seed_s2,
+            seed_pull=seed_pull,
+            gumbel_hard_value=gumbel_hard_value,
+        )
+        if mode == "packed":
+            sj = encode_route(rj, lk, "packed")
+            sd1 = encode_route(rd1, dim_d, "packed")
+            sd2 = encode_route(rd2, d2_card, "packed") if rd2 is not None else None
+        else:
+            sj, sd1, sd2 = rj, rd1, rd2
+        return out, sj, sd1, sd2
+
+    triton_b = _triton_mod()
+    if dim_d <= 256 and triton_b.can_use_triton_cuda(q, k, v, allow_compiling=allow_compiling):
+        out, rj, rd1, rd2 = triton_b.triton_flash_tropical_attention_forward(
+            q, k, v,
+            score_variant=score_variant,
+            agg_largest=agg_largest,
+            causal=causal,
+            route_j_dtype=rj_dt,
+            route_d1_dtype=rd1_dt,
+            route_d2_dtype=rd2_dt,
+            gumbel_tau=gumbel_tau,
+            seed_s1=seed_s1,
+            seed_s2=seed_s2,
+            seed_pull=seed_pull,
+            gumbel_hard_value=gumbel_hard_value,
+        )
+        if mode == "packed":
+            sj = encode_route(rj, lk, "packed")
+            sd1 = encode_route(rd1, dim_d, "packed")
+            sd2 = encode_route(rd2, d2_card, "packed") if rd2 is not None else None
+        else:
+            sj, sd1, sd2 = rj, rd1, rd2
+        return out, sj, sd1, sd2
+
+    out, rj, rd1, rd2 = _chunked_flash_tropical_attention_forward(
+        q, k, v,
+        score_variant=score_variant,
+        agg_largest=agg_largest,
+        causal=causal,
+        gumbel_tau=gumbel_tau,
+        seed_s1=seed_s1,
+        seed_s2=seed_s2,
+        seed_pull=seed_pull,
+        gumbel_hard_value=gumbel_hard_value,
+    )
+    sj = encode_route(rj, lk, mode)
+    sd1 = encode_route(rd1, dim_d, mode)
+    sd2 = encode_route(rd2, d2_card, mode) if rd2 is not None else None
+    return out, sj, sd1, sd2
+
+
+def _dispatch_flash_tropical_attention_backward(
+    grad_out: torch.Tensor,
+    sj: torch.Tensor,
+    sd1: torch.Tensor,
+    sd2: torch.Tensor | None,
+    *,
+    lk: int,
+    score_variant: str,
+    mode: str,
+    need_q: bool,
+    need_k: bool,
+    need_v: bool,
+    allow_compiling: bool = False,
+) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
+    leading = grad_out.shape[:-2]
+    lq, dim_d = grad_out.shape[-2], grad_out.shape[-1]
+    d2_card = dim_d if score_variant == "hilbert" else 3
+    is_packed = mode == "packed"
+    bw_j = bits_for_cardinality(lk) if is_packed else 0
+    bw_d1 = bits_for_cardinality(dim_d) if is_packed else 0
+    bw_d2 = bits_for_cardinality(d2_card) if (is_packed and sd2 is not None) else 0
+
+    cpp = _cpp_mod()
+    if cpp.can_use_cpp_cpu(grad_out, allow_compiling=allow_compiling):
+        return cpp.cpp_flash_tropical_attention_backward(
+            grad_out, sj, sd1, sd2,
+            lk=lk,
+            score_variant=score_variant,
+            need_q=need_q,
+            need_k=need_k,
+            need_v=need_v,
+            is_packed=is_packed,
+            bit_width_j=bw_j,
+            bit_width_d1=bw_d1,
+            bit_width_d2=bw_d2,
+        )
+
+    triton_b = _triton_mod()
+    if triton_b.can_use_triton_cuda(grad_out, allow_compiling=allow_compiling):
+        return triton_b.triton_flash_tropical_attention_backward(
+            grad_out, sj, sd1, sd2,
+            lk=lk,
+            score_variant=score_variant,
+            need_q=need_q,
+            need_k=need_k,
+            need_v=need_v,
+            is_packed=is_packed,
+            bit_width_j=bw_j,
+            bit_width_d1=bw_d1,
+            bit_width_d2=bw_d2,
+        )
+
+    # Pure-PyTorch closure-clean linear-time O(B*H*Lq*D) scatter-add reference
+    bh = 1
+    for d in leading:
+        bh *= d
+    route_shape = grad_out.shape
+    q_shape = (*leading, lq, dim_d)
+    kv_shape = (*leading, lk, dim_d)
+    if bh == 0 or lq == 0:
+        return (
+            torch.zeros(q_shape, dtype=grad_out.dtype, device=grad_out.device) if need_q else None,
+            torch.zeros(kv_shape, dtype=grad_out.dtype, device=grad_out.device) if need_k else None,
+            torch.zeros(kv_shape, dtype=grad_out.dtype, device=grad_out.device) if need_v else None,
+        )
+
+    g = grad_out.reshape(bh, lq, dim_d)
+    rj = decode_route(sj, lk, route_shape, mode).reshape(bh, lq, dim_d)
+    rd1 = decode_route(sd1, dim_d, route_shape, mode).reshape(bh, lq, dim_d)
+    rd2 = decode_route(sd2, d2_card, route_shape, mode).reshape(bh, lq, dim_d) if sd2 is not None else None
+
+    grad_v = None
+    if need_v:
+        grad_v = torch.zeros((bh, lk, dim_d), dtype=g.dtype, device=g.device)
+        grad_v.scatter_add_(1, rj, g)
+        grad_v = grad_v.reshape(kv_shape)
+
+    grad_q = None
+    grad_k = None
+    if need_q or need_k:
+        row_offsets = torch.arange(0, lk * dim_d, dim_d, device=g.device)
+        if score_variant == "hilbert":
+            assert rd2 is not None
+            if need_q:
+                grad_q = torch.zeros((bh, lq, dim_d), dtype=g.dtype, device=g.device)
+                grad_q.scatter_add_(2, rd2, g)
+                grad_q.scatter_add_(2, rd1, -g)
+                grad_q = grad_q.reshape(q_shape)
+            if need_k:
+                gk_flat = torch.zeros((bh, lk * dim_d), dtype=g.dtype, device=g.device)
+                gk_flat.scatter_add_(1, (row_offsets[rj] + rd2).reshape(bh, -1), (-g).reshape(bh, -1))
+                gk_flat.scatter_add_(1, (row_offsets[rj] + rd1).reshape(bh, -1), g.reshape(bh, -1))
+                grad_k = gk_flat.reshape(kv_shape)
+        elif score_variant == "dot_product":
+            if need_q:
+                grad_q = torch.zeros((bh, lq, dim_d), dtype=g.dtype, device=g.device)
+                grad_q.scatter_add_(2, rd1, g)
+                grad_q = grad_q.reshape(q_shape)
+            if need_k:
+                gk_flat = torch.zeros((bh, lk * dim_d), dtype=g.dtype, device=g.device)
+                gk_flat.scatter_add_(1, (row_offsets[rj] + rd1).reshape(bh, -1), g.reshape(bh, -1))
+                grad_k = gk_flat.reshape(kv_shape)
+        else:
+            assert rd2 is not None
+            zero = torch.zeros_like(g)
+            gs = torch.where(rd2 == 2, g, torch.where(rd2 == 0, -g, zero))
+            if need_q:
+                grad_q = torch.zeros((bh, lq, dim_d), dtype=g.dtype, device=g.device)
+                grad_q.scatter_add_(2, rd1, -gs)
+                grad_q = grad_q.reshape(q_shape)
+            if need_k:
+                gk_flat = torch.zeros((bh, lk * dim_d), dtype=g.dtype, device=g.device)
+                gk_flat.scatter_add_(1, (row_offsets[rj] + rd1).reshape(bh, -1), gs.reshape(bh, -1))
+                grad_k = gk_flat.reshape(kv_shape)
+
+    return grad_q, grad_k, grad_v
+
+
+class FlashTropicalAttentionFn(torch.autograd.Function):
+    """Fused SRAM/register-tiled projective Tropical Attention (0 B float state, O(T*D) routes)."""
+
+    @staticmethod
+    def forward(ctx, q, k, v, score_variant, agg_largest, causal):
+        mode = get_route_storage()
+        g_tau = get_gumbel_tau()
+        g_hard = get_gumbel_hard_value() if g_tau > 0.0 else False
+        seed_s1 = next_gumbel_op_seed() if g_tau > 0.0 else 0
+        seed_s2 = next_gumbel_op_seed() if (g_tau > 0.0 and score_variant == "hilbert") else 0
+        seed_pull = next_gumbel_op_seed() if g_tau > 0.0 else 0
+
+        out, sj, sd1, sd2 = _dispatch_flash_tropical_attention_forward(
+            q, k, v,
+            score_variant=score_variant,
+            agg_largest=agg_largest,
+            causal=causal,
+            mode=mode,
+            gumbel_tau=g_tau,
+            seed_s1=seed_s1,
+            seed_s2=seed_s2,
+            seed_pull=seed_pull,
+            gumbel_hard_value=g_hard,
+        )
+        lk = k.shape[-2]
+        dim_d = q.shape[-1]
+        maybe_record_route("flash_attn_key", out.shape, lk, sj, mode)
+        maybe_record_route("flash_attn_d1", out.shape, dim_d, sd1, mode)
+        if score_variant == "hilbert":
+            assert sd2 is not None
+            maybe_record_route("flash_attn_d2", out.shape, dim_d, sd2, mode)
+            ctx.save_for_backward(sj, sd1, sd2)
+        elif score_variant == "l_inf":
+            assert sd2 is not None
+            maybe_record_route("flash_attn_sign", out.shape, 3, sd2, mode)
+            ctx.save_for_backward(sj, sd1, sd2)
+        else:
+            ctx.save_for_backward(sj, sd1)
+
+        ctx.lk = lk
+        ctx.score_variant = score_variant
+        ctx.route_mode = mode
+        return out
+
+    @staticmethod
+    def backward(ctx, grad_out):
+        saved = ctx.saved_tensors
+        sj, sd1 = saved[0], saved[1]
+        sd2 = saved[2] if len(saved) > 2 else None
+        gq, gk, gv = _dispatch_flash_tropical_attention_backward(
+            grad_out,
+            sj,
+            sd1,
+            sd2,
+            lk=ctx.lk,
+            score_variant=ctx.score_variant,
+            mode=ctx.route_mode,
+            need_q=ctx.needs_input_grad[0],
+            need_k=ctx.needs_input_grad[1],
+            need_v=ctx.needs_input_grad[2],
+        )
+        return gq, gk, gv, None, None, None
+
+
+def flash_tropical_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    score_variant: str = "hilbert",
+    agg_variant: str = "argmax",
+    causal: bool = False,
+) -> torch.Tensor:
+    """SRAM/register-tiled projective Tropical Attention with linear-in-T route memory.
+
+    Eliminates both the ``O(B * H * L_q * L_k * D)`` 4-D tensor of dense PyTorch
+    implementations (Hashemi et al., NeurIPS 2025) and the ``O(B * H * L_q * L_k)``
+    score-route matrix of unfused two-stage tropical attention. Retains **0 B
+    floating-point activations** and ``O(B * H * L_q * D * log2(L_k * D^2))`` bits
+    of discrete routes, with an ``O(B * H * L_q * D)`` recomputation-free backward.
+
+    Args:
+        q: Query tensor of shape ``(..., L_q, D)``.
+        k: Key tensor of shape ``(..., L_k, D)``.
+        v: Value tensor of shape ``(..., L_k, D)``.
+        score_variant: ``"hilbert"`` (default projective range metric), ``"dot_product"``,
+            or ``"l_inf"``.
+        agg_variant: ``"argmax"`` (max-plus value pull, default), ``"min"`` (min-plus
+            erosion pull), or ``"maxmin"`` (split-head dual-semiring pull).
+        causal: Mask future keys ``j > i`` when ``True``.
+    """
+    _validate_flash_tropical_attention_inputs(q, k, v, score_variant, agg_variant)
+    if agg_variant == "maxmin":
+        dim_d = v.shape[-1]
+        half = dim_d // 2
+        if half == 0:
+            return flash_tropical_attention(
+                q, k, v, score_variant=score_variant, agg_variant="argmax", causal=causal
+            )
+        hi = flash_tropical_attention(
+            q, k, v, score_variant=score_variant, agg_variant="argmax", causal=causal
+        )[..., :half]
+        lo = flash_tropical_attention(
+            q, k, v, score_variant=score_variant, agg_variant="min", causal=causal
+        )[..., half:]
+        return torch.cat([hi, lo], dim=-1)
+
+    agg_largest = agg_variant == "argmax"
+    cops = _custom_ops_mod()
+    if cops.get_use_custom_ops():
+        return cops.custom_flash_tropical_attention(
+            q, k, v, score_variant=score_variant, agg_largest=agg_largest, causal=causal
+        )
+    return FlashTropicalAttentionFn.apply(q, k, v, score_variant, agg_largest, bool(causal))
 
 
 # ---------------------------------------------------------------------------

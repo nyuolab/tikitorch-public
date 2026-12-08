@@ -10,9 +10,10 @@ In an additive tropical (max-plus or min-plus) layer, $y_j = \max_i(x_i + w_{ji}
 
 TikiTorch makes that property directly usable across any PyTorch `nn.Module` DAG:
 
-* **Zero float-activation retention across core hard models:** Every core tropical operator (`TropicalLinear`, `TropicalDilation`, `TropicalTopK`, `DepthwiseMorphConv1d`, `TropicalConv2d`, `TropicalLayerNorm`, `TropicalRMSNorm`, `TropicalDropout`, pooling, activations, and tropical attention) stores only compact integer (`uint8`/`int16`, 4–8× smaller than `int64`) or on-device bit-packed ($\lceil\log_2 I\rceil$ bits/winner) routes on the PyTorch autograd graph.
+* **Zero float-activation retention across core hard models (FP32 / BF16 / FP16):** Every core tropical operator (`TropicalLinear`, `TropicalDilation`, `TropicalTopK`, `DepthwiseMorphConv1d`, `TropicalConv2d`, `TropicalLayerNorm`, `TropicalRMSNorm`, `TropicalDropout`, pooling, activations, and `FlashTropicalAttention`) stores only compact integer (`uint8`/`int16`, 4–8× smaller than `int64`) or on-device bit-packed ($\lceil\log_2 I\rceil$ bits/winner) routes on the PyTorch autograd graph.
+* **SRAM/register-tiled `FlashTropicalAttention` ($O(T)$ route memory, linear-time backward):** `tt.functional.flash_tropical_attention` and `tt.nn.FlashTropicalAttention` fuse Hilbert-projective (Hashemi et al., NeurIPS 2025), max-plus dot-product, and $L_\infty$ scoring with online key-block value aggregation—eliminating both $O(B H T^2 D)$ 4D difference tensors and $O(B H T^2)$ score matrices to retain **0 B float activations** and strictly linear-in-$T$ $O(B H T D \log(T D^2))$ routes (**1,690×–11,916×** smaller backward state at $T=1024\text{--}4096$, with $O(B H T D)$ recomputation-free backward).
 * **Stateless Philox Gumbel-Route (Perturb-and-Route) smoothing:** `tt.autodiff.gumbel_route(tau)` and `GumbelRouteScheduler` perturb candidate scores in registers via a stateless 10-round Philox-4x32 PRNG—yielding exact soft-tropical (`logsumexp`) forward expectations and unbiased pathwise local VJPs while retaining **0 B floating-point activations** and **0 B saved RNG noise**.
-* **Native C++17 CPU & Triton CUDA kernels:** A zero-dependency C++17 CPU backend eliminates 3D/4D temporary candidate tensors, fuses Philox Gumbel perturbation in registers, runs lock-free multi-threaded scatter-add backward passes, and performs single-pass bit-packing (**12–87×** micro-kernel speedups; **3.4–4.6×** faster full training steps on CPU). An optional SRAM-tiled Triton CUDA backend accelerates GPU execution and bit-packing with transparent fallback.
+* **Native C++17 CPU & SRAM-tiled Triton CUDA forward+backward kernels:** Zero-dependency C++17 CPU and SRAM-tiled Triton CUDA backends execute FP32/BF16/FP16 forward reductions, fuse Philox Gumbel noise in registers, decode compact and bit-packed routes directly in registers/SRAM during backward (zero `int64` unpack buffers), and register opaque `torch.library.custom_op` bindings (`tt.backend.custom_ops_mode`) for fullgraph `torch.compile`.
 * **Fail-closed arithmetic closure auditing:** Three-level software audits (`assert_closed`, `assert_closed_runtime`, `assert_training_closed`) trace executed ATen ops with `strict-eager-v3` semantics to verify whether a concrete training or inference recipe stays multiplier-free.
 
 > “PyTorch-shaped” describes namespace familiarity and interoperability (`tt.nn`, `tt.functional`, `tt.models`, `tt.optim`, `tt.autodiff`); TikiTorch is an independent companion library and is not affiliated with or endorsed by the PyTorch Foundation.
@@ -66,7 +67,7 @@ Reproduce with `python -m scripts.route_certificates.composable_benchmark --devi
 | `TropicalCNN(C=16/32, B=8, 16×16)` | **0 B** | `943 KB` → `118.5 KB` (8.0×) → `54.5 KB` (17.3×) | `4.70 / 13.8 ms` → **`5.00 / 5.50 ms`** (2.5× vs ref packed) |
 | `TropicalTransformer(D=64, L=2, B=2, T=32)` | **0 B** | `818 KB` → `106.3 KB` (7.7×) → `76.7 KB` (10.7×) | `21.6 / 48.1 ms` → **`5.65 / 6.31 ms`** (3.8× / 7.6×) |
 
-*Measured on Apple Silicon (`arm64`), Python 3.11.5, PyTorch 2.10.0, FP32, full forward + cross-entropy + backward + SGD step. CUDA/Triton peak-memory and latency benchmarks are ready to run via `--device cuda`.*
+*Measured on Apple Silicon (`arm64`), Python 3.11.5, PyTorch 2.10.0, FP32, full forward + cross-entropy + backward + SGD step. Reproduce FP32/BF16/FP16 Pareto and `FlashTropicalAttention` sequence-scaling ($T=128\dots 4096$) with `python -m scripts.route_certificates.flash_tropical_pareto_benchmark --device {cpu,mps,cuda}`.*
 
 ## Install
 
@@ -83,11 +84,11 @@ TikiTorch supports Python 3.9–3.12 (`>=3.9,<3.13`), PyTorch `>=2.4`, and NumPy
 | Namespace | Role |
 | --- | --- |
 | `tikitorch.autodiff` | Composable `route_storage` (`compact`/`packed`/`int64`), stateless Philox `gumbel_route` & `GumbelRouteScheduler`, `record_routes`, `measure_saved_tensors`, `DeviceRouteTape`, `PackedRouteTape`, exact VJP primitives |
-| `tikitorch.functional` | Route-sufficient max-plus, min-plus, top-$k$, 1D/2D morphological conv, norm, dropout, pooling, activation, and tropical attention autograd ops |
-| `tikitorch.nn` | Modular layers (`linear`, `conv`, `attention`, `norm`, `activations`, `sequence`, `predictive_coding`) |
+| `tikitorch.functional` | Route-sufficient max-plus, min-plus, top-$k$, 1D/2D morphological conv, norm, dropout, pooling, activation, and `flash_tropical_attention` autograd ops |
+| `tikitorch.nn` | Modular layers (`linear`, `conv`, `attention` incl. `FlashTropicalAttention`, `norm`, `activations`, `sequence`, `predictive_coding`) |
 | `tikitorch.models` | Composed architectures (`MorphSSM`, `TropicalMLP`, `MorphMLP`, `TropicalCNN`, `TropicalTransformer`, `MoTE`, `TropicalForwardForward`) |
 | `tikitorch.optim` | Sign-, shift-, counter-, adaptive-, and checked fixed-point error-feedback optimizers |
-| `tikitorch.backend` | Logical device dispatch, native C++17 CPU backend (`cpp_backend`), optional Triton CUDA backend (`triton_backend`) |
+| `tikitorch.backend` | Logical device dispatch, native C++17 CPU backend (`cpp_backend`), SRAM-tiled Triton CUDA backend (`triton_backend`), and `torch.library.custom_op` fullgraph `torch.compile` bindings (`custom_ops_mode`) |
 | `tikitorch.audit` | Static (`assert_closed`), executed-forward (`assert_closed_runtime`), and full-step (`assert_training_closed`) closure auditing |
 | `tikitorch.serialization`, `profile`, `prune`, `geometry`, `classical`, `algorithmic`, `fpga` | Bundle I/O, hardware-cost profiling, tropical pruning/geometry, algorithmic zoo, and fail-closed FPGA wrapper seam |
 
@@ -102,16 +103,14 @@ TikiTorch supports Python 3.9–3.12 (`>=3.9,<3.13`), PyTorch `>=2.4`, and NumPy
 
 ## High-Yield Next Steps & Open Research Directions
 
-The core library, composable route-sufficient autodiff engine, stateless Philox Gumbel-Route smoothing, C++17 CPU backend, and mathematical foundations are complete and tested. High-yield next directions for extending the system and completing a top-venue GPU empirical evaluation include:
+The core library, composable route-sufficient autodiff engine, stateless Philox Gumbel-Route smoothing, fused FP32/BF16/FP16 C++17 CPU and SRAM-tiled Triton CUDA forward+backward kernels, `torch.library.custom_op` bindings, and `FlashTropicalAttention` ($O(T)$ route memory) are complete and verified across 1,613 automated tests. High-yield next directions for applied and dedicated-GPU evaluation include:
 
-1. **"FlashTropical" Triton CUDA Backward Kernels, BF16, & `torch.compile` Custom Ops (`tikitorch/backend/triton_backend.py`):**
-   Extend the SRAM-tiled Triton forward and Philox Gumbel-Route kernels with fused Triton backward scatter-add kernels reading compact (`uint8`/`int16`) and bit-packed routes directly without intermediate `int64` expansion, add `bfloat16`/`float16` tiling, and register `torch.library.custom_op` + fake-tensor kernels for fullgraph Inductor fusion.
-2. **CUDA Peak-VRAM & Throughput Scaling vs. Activation Checkpointing:**
-   Run `scripts/route_certificates/composable_benchmark.py --device cuda`, `gumbel_route_ablation.py --device cuda`, and the six-arm `scripts/route_certificates/training_benchmark.py --device cuda` across sequence lengths ($T \in \{256, 1024, 4096, 8192\}$) to establish measured `torch.cuda.max_memory_allocated()`, maximum context before OOM, and throughput Pareto curves against `torch.compile` and layer/grouped/selective checkpointing.
-3. **Long-Context *Tropical Attention* & CLRS Algorithmic Reasoning Benchmark:**
-   Compare SRAM-tiled route-sufficient Hilbert-projective Tropical Attention (`TropicalHilbertScoreFn` + `TropicalValuePullFn`, trained with `gumbel_route` / `tropical_topk`) directly against materialized $O(B H T^2 D)$ Tropical Attention (Hashemi et al., NeurIPS 2025) on CLRS dynamic-programming tasks (Floyd–Warshall, shortest paths, longest common subsequence, knapsack), measuring both max trainable sequence length before GPU OOM and multi-seed out-of-distribution length/value generalization ($4\times$–$16\times$ test extrapolation).
-4. **Long-Sequence Physiological Waveforms & Hybrid Transformer-FFN Pareto Studies:**
-   Evaluate `MorphSSM` and multi-scale `MorphConv1d` trained with `GumbelRouteScheduler` and `tropical_topk` across $\ge 5$ seeds on multi-thousand-sample 1D waveforms (e.g., PTB-XL 12-lead ECG) and hybrid Transformer blocks (FlashAttention + route-sufficient tropical FFN trunks), mapping the accuracy–VRAM–latency frontier against matched dense and checkpointed baselines.
+1. **Dedicated NVIDIA CUDA Hardware Pareto & Context-Ceiling Sweep:**
+   Execute the turnkey runners (`scripts/route_certificates/flash_tropical_pareto_benchmark.py --device cuda`, `composable_benchmark.py --device cuda`, `gumbel_route_ablation.py --device cuda`, and `training_benchmark.py --device cuda`) on an A100/H100 or RTX 4090 GPU to establish measured `torch.cuda.max_memory_allocated()`, `TritonBackend` throughput, `custom_ops_mode` Inductor fusion speedups, and maximum sequence length before OOM ($T = 4096\text{--}16384+$) against `torch.compile` and layer/selective activation checkpointing.
+2. **CLRS Algorithmic Dynamic Programming vs. NeurIPS 2025 *Tropical Attention*:**
+   Compare `FlashTropicalAttention` (`score_variant="hilbert"`, trained with `GumbelRouteScheduler` and `tropical_topk` / `iter_topk`) directly against materialized $O(B H T^2 D)$ Tropical Attention (Hashemi et al., NeurIPS 2025) and FlashAttention Softmax Transformers across $\ge 5$ seeds on CLRS dynamic-programming tasks (Floyd–Warshall, shortest paths, longest common subsequence, knapsack), measuring max trainable context before GPU OOM, wall-clock training cost, and $4\times\text{--}16\times$ out-of-distribution length/value generalization.
+3. **Composable Hybrid Transformer-FFN & Long-Sequence Physiological Waveforms (PTB-XL ECG):**
+   Evaluate (a) composable hybrid Transformer blocks pairing standard FlashAttention token mixing with 0 B-float route-sufficient tropical FFN trunks (`Theorem 3.2` boundary composition), and (b) multi-seed `MorphSSM` and multi-scale `MorphConv1d` trained with `GumbelRouteScheduler` and `tropical_topk` on multi-thousand-sample 1D waveforms (e.g., PTB-XL 12-lead ECG), mapping the accuracy–VRAM–latency frontier against matched dense and checkpointed baselines.
 
 ## Development & Verification
 

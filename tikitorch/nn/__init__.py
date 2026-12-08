@@ -23,6 +23,7 @@ from .activations import (
     TropicalScale,
 )
 from .attention import (
+    FlashTropicalAttention,
     MoTEBlock,
     TropicalAttention,
     TropicalRouter,
@@ -96,7 +97,7 @@ __all__ = [
     "TropicalCrossEntropyLoss", "TropicalPerceptronLoss",
     "TropicalBatchShift", "BatchShift",
     "DepthwiseMorphConv1d", "MorphConv1d", "MultiScaleMorphConv1d",
-    "MorphSSMLayer", "TropicalAttention", "TropicalShiftAttention",
+    "MorphSSMLayer", "TropicalAttention", "FlashTropicalAttention", "TropicalShiftAttention",
     "TropicalTransformerBlock", "TropicalRouter", "MoTEBlock",
     "TropicalConv2d", "TropicalMaxPool2d", "TropicalMinPool2d",
     "TropicalAdaptiveMaxPool2d", "TropicalGlobalMaxPool",

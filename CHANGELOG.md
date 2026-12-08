@@ -6,6 +6,32 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### FlashTropical Fused Backward, BF16/FP16, Custom Ops, & FlashTropicalAttention (2026-12-08)
+
+- **SRAM/register-tiled `flash_tropical_attention` (`tikitorch.functional`, `tikitorch.nn.FlashTropicalAttention`)** —
+  fuses projective Hilbert (`score_variant="hilbert"`, Hashemi et al., NeurIPS 2025),
+  max-plus dot-product, and $L_\infty$ scoring with online `argmax` / `min` / `maxmin`
+  value aggregation across C++17 CPU, Triton CUDA, and chunked PyTorch/MPS backends.
+  Eliminates both $O(B H T^2 D)$ 4-D difference tensors and $O(B H T^2)$ 2-D score
+  matrices, retaining **0 B float activations** and strictly linear-in-$T$
+  $O(B H T D \log(T D^2))$ discrete routes with an $O(B H T D)$ recomputation-free
+  backward (`1,690x–11,916x` memory reduction at $T=1024\text{--}4096$).
+- **Fused Triton CUDA & C++17 in-register bit-packed backward + BF16/FP16** —
+  added `_tropical_linear_bwd_kernel`, `_morph_conv1d_fwd/bwd_kernel`, and
+  `_flash_tropical_attn_fwd/bwd_kernel` in `triton_backend.py` alongside portable IEEE
+  `bfloat16`/`float16` round-to-nearest-even execution and direct LSB-first bit-packed
+  backward decoding (`_DTYPE_CODE_PACKED`) in `_cpp_kernels.cpp` (eliminating `int64`
+  unpack temporary buffers during `loss.backward()`).
+- **Opaque `torch.library.custom_op` bindings (`tikitorch.backend.custom_ops`)** —
+  added `custom_ops_mode`, `register_fake`, and `register_autograd` bindings so
+  `torch.compile(..., fullgraph=True)` traces native C++17 and Triton CUDA kernels with
+  zero graph breaks while automatically deferring to ATen under `tikitorch.audit`.
+- **Tile-accurate Triton simulator & CPU/MPS GPU Pareto evidence** — added 173 tests in
+  `tests/test_flash_tropical.py` (including a deterministic Triton DSL tile interpreter
+  executing all 8 `@triton.jit` kernels in CI), `scripts/route_certificates/flash_tropical_pareto_benchmark.py`,
+  and archived FP32/BF16/FP16 CPU and Apple Silicon MPS GPU scaling artifacts in
+  `manuscript/evidence/`.
+
 ### Stateless Philox Gumbel-Route (Perturb-and-Route) Tropical Training (2026-12-08)
 
 - **Stateless Philox-4x32-10 Gumbel-Route smoothing (`tikitorch.autodiff.route_mode`)** —

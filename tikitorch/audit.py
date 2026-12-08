@@ -281,7 +281,9 @@ _SAFE_ATEN_OPS = _PROVENANCE_PASSTHROUGH | _CLAMP_OPS | {
     "logical_not", "bitwise_and", "bitwise_and_", "bitwise_or", "bitwise_or_",
     "bitwise_xor", "bitwise_xor_", "bitwise_not", "bitwise_not_",
     "bitwise_left_shift", "bitwise_left_shift_", "bitwise_right_shift",
-    "bitwise_right_shift_", "isfinite", "isinf", "isnan", "isneginf", "isposinf",
+    "bitwise_right_shift_", "__lshift__", "__ilshift__", "__rshift__", "__irshift__",
+    "__and__", "__iand__", "__or__", "__ior__", "__xor__", "__ixor__",
+    "isfinite", "isinf", "isnan", "isneginf", "isposinf",
     # Additive and extremum reductions.  Product/statistical/norm reductions are
     # intentionally absent and are rejected above.
     "sum", "nansum", "cumsum", "max", "min", "amax", "amin", "aminmax",

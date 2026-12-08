@@ -1,16 +1,16 @@
-"""Optional native C++17 CPU backend (zero-copy via ctypes, zero 3-D temp memory).
+"""Optional native C++17 CPU backend (zero-copy via ctypes, zero 3-D/4-D temp memory).
 
 Compiles :file:`_cpp_kernels.cpp` once into a content-hashed cache directory
 using the host C++17 compiler (``clang++`` / ``g++``).  No ``ninja`` or
 ``libtorch`` C++ ABI binding is required, so the same kernel works cleanly
-across PyTorch 2.0-2.10 and Python 3.9-3.12.
+across PyTorch 2.0-2.10 and Python 3.9-3.12 across FP32, FP64, BF16, and FP16.
 
 Safety invariants:
 
 * Automatically bypasses native C++ when ``torch.compile`` (Dynamo) is tracing
-  or when any ``TorchDispatchMode`` (such as :mod:`tikitorch.audit`) is active,
-  so fullgraph compilation and fail-closed arithmetic auditing always observe
-  exact ATen reference ops.
+  (unless routed via :mod:`tikitorch.backend.custom_ops`) or when any
+  ``TorchDispatchMode`` (such as :mod:`tikitorch.audit`) is active, so fullgraph
+  compilation and fail-closed arithmetic auditing always observe exact ATen ops.
 * Set ``TIKITORCH_NO_CPP=1`` to disable native CPU kernels completely.
 * If no C++17 compiler is available, silently falls back to the PyTorch path.
 """
@@ -42,6 +42,20 @@ _DTYPE_CODES = {
     torch.int32: 2,
     torch.int64: 3,
 }
+_DTYPE_CODE_PACKED = 4
+
+_FLOAT_SUFFIXES = {
+    torch.float32: "f32",
+    torch.float64: "f64",
+    torch.bfloat16: "bf16",
+    torch.float16: "fp16",
+}
+
+_SCORE_CODES = {
+    "hilbert": 0,
+    "dot_product": 1,
+    "l_inf": 2,
+}
 
 
 def _find_compiler() -> Optional[str]:
@@ -72,14 +86,14 @@ def _configure_signatures(lib: ctypes.CDLL) -> None:
     i32 = ctypes.c_int
     f64 = ctypes.c_double
 
-    for suffix in ("f32", "f64"):
+    for suffix in ("f32", "f64", "bf16", "fp16"):
         getattr(lib, f"tt_tropical_linear_fwd_{suffix}").argtypes = [
             vp, vp, vp, vp, i32, i64, i64, i64, i32, i32, f64, u64, i32
         ]
         getattr(lib, f"tt_tropical_linear_fwd_{suffix}").restype = None
 
         getattr(lib, f"tt_tropical_linear_bwd_{suffix}").argtypes = [
-            vp, vp, i32, vp, vp, i64, i64, i64, i32, i32, i32
+            vp, vp, i32, i32, vp, vp, i64, i64, i64, i32, i32, i32
         ]
         getattr(lib, f"tt_tropical_linear_bwd_{suffix}").restype = None
 
@@ -89,9 +103,29 @@ def _configure_signatures(lib: ctypes.CDLL) -> None:
         getattr(lib, f"tt_morph_conv1d_fwd_{suffix}").restype = None
 
         getattr(lib, f"tt_morph_conv1d_bwd_{suffix}").argtypes = [
-            vp, vp, i32, vp, vp, i64, i64, i64, i64, i64, i32, i32, i32
+            vp, vp, i32, i32, vp, vp, i64, i64, i64, i64, i64, i32, i32, i32
         ]
         getattr(lib, f"tt_morph_conv1d_bwd_{suffix}").restype = None
+
+        getattr(lib, f"tt_flash_tropical_attn_fwd_{suffix}").argtypes = [
+            vp, vp, vp, vp,
+            vp, i32, vp, i32, vp, i32,
+            i64, i64, i64, i64,
+            i32, i32, i32, i32,
+            f64, u64, u64, u64, i32,
+        ]
+        getattr(lib, f"tt_flash_tropical_attn_fwd_{suffix}").restype = None
+
+        getattr(lib, f"tt_flash_tropical_attn_bwd_{suffix}").argtypes = [
+            vp,
+            vp, i32, i32,
+            vp, i32, i32,
+            vp, i32, i32,
+            vp, vp, vp,
+            i64, i64, i64, i64,
+            i32, i32, i32, i32, i32,
+        ]
+        getattr(lib, f"tt_flash_tropical_attn_bwd_{suffix}").restype = None
 
     lib.tt_pack_routes_u8.argtypes = [vp, vp, i64, i32]
     lib.tt_pack_routes_u8.restype = None
@@ -169,30 +203,40 @@ def cpp_build_error() -> Optional[str]:
     return _BUILD_ERROR
 
 
-def _bypass_native() -> bool:
-    """True when Dynamo tracing or a TorchDispatchMode (e.g., audit) is active."""
-    try:
-        if torch.compiler.is_compiling():
-            return True
-    except AttributeError:
-        pass
-    if os.environ.get("TIKITORCH_NO_CPP", "").strip() in ("1", "true", "yes"):
-        return True
+def _has_active_dispatch_mode() -> bool:
     try:
         from torch.utils._python_dispatch import _get_current_dispatch_mode
-        if _get_current_dispatch_mode() is not None:
-            return True
+        return _get_current_dispatch_mode() is not None
     except Exception:  # noqa: BLE001
-        pass
+        return False
+
+
+def _bypass_native(*, allow_compiling: bool = False) -> bool:
+    """True when Dynamo tracing or a TorchDispatchMode (e.g., audit) is active."""
+    if not allow_compiling:
+        try:
+            if torch.compiler.is_compiling():
+                return True
+        except AttributeError:
+            pass
+    if os.environ.get("TIKITORCH_NO_CPP", "").strip() in ("1", "true", "yes"):
+        return True
+    if _has_active_dispatch_mode():
+        return True
     return False
 
 
-def can_use_cpp_cpu(*tensors: torch.Tensor) -> bool:
-    """True if all tensors are CPU float32/float64 and native bypass is off."""
-    if _bypass_native():
+def can_use_cpp_cpu(*tensors: torch.Tensor, allow_compiling: bool = False) -> bool:
+    """True if all tensors are CPU FP32/FP64/BF16/FP16 of matching dtype and bypass is off."""
+    if _bypass_native(allow_compiling=allow_compiling):
+        return False
+    if not tensors:
+        return False
+    first_dt = tensors[0].dtype
+    if first_dt not in _FLOAT_SUFFIXES:
         return False
     for t in tensors:
-        if t.device.type != "cpu" or t.dtype not in (torch.float32, torch.float64):
+        if t.device.type != "cpu" or t.dtype != first_dt:
             return False
     return load_cpp_library() is not None
 
@@ -220,7 +264,8 @@ def cpp_tropical_linear_forward(
 
     xc = x.detach().reshape(rows, in_features).contiguous()
     wc = weight.detach().contiguous()
-    fn = lib.tt_tropical_linear_fwd_f32 if x.dtype == torch.float32 else lib.tt_tropical_linear_fwd_f64
+    suffix = _FLOAT_SUFFIXES[x.dtype]
+    fn = getattr(lib, f"tt_tropical_linear_fwd_{suffix}")
     fn(
         xc.data_ptr(),
         wc.data_ptr(),
@@ -246,8 +291,10 @@ def cpp_tropical_linear_backward(
     *,
     need_x: bool,
     need_w: bool,
+    is_packed: bool = False,
+    bit_width: int = 0,
 ) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor]]:
-    """Lock-free parallel scatter-add backward directly from compact routes."""
+    """Lock-free parallel scatter-add backward directly from compact or packed routes."""
     lib = load_cpp_library()
     assert lib is not None
     out_features = grad_output.shape[-1]
@@ -255,7 +302,8 @@ def cpp_tropical_linear_backward(
     for dim in grad_output.shape[:-1]:
         rows *= dim
     gc = grad_output.detach().reshape(rows, out_features).contiguous()
-    rc = route.detach().reshape(rows, out_features).contiguous()
+    rc = route.detach().contiguous() if is_packed else route.detach().reshape(rows, out_features).contiguous()
+    dt_code = _DTYPE_CODE_PACKED if is_packed else _DTYPE_CODES[rc.dtype]
 
     grad_x = torch.empty((rows, in_features), dtype=gc.dtype, device=gc.device) if need_x else None
     grad_w = torch.empty((out_features, in_features), dtype=gc.dtype, device=gc.device) if need_w else None
@@ -269,11 +317,13 @@ def cpp_tropical_linear_backward(
             grad_w,
         )
 
-    fn = lib.tt_tropical_linear_bwd_f32 if gc.dtype == torch.float32 else lib.tt_tropical_linear_bwd_f64
+    suffix = _FLOAT_SUFFIXES[gc.dtype]
+    fn = getattr(lib, f"tt_tropical_linear_bwd_{suffix}")
     fn(
         gc.data_ptr(),
         rc.data_ptr(),
-        _DTYPE_CODES[rc.dtype],
+        dt_code,
+        int(bit_width),
         grad_x.data_ptr() if grad_x is not None else 0,
         grad_w.data_ptr() if grad_w is not None else 0,
         rows,
@@ -311,7 +361,8 @@ def cpp_morph_conv1d_forward(
     bc = bias.detach().contiguous() if bias is not None else None
     out = torch.empty((B, C, L), dtype=xc.dtype, device=xc.device)
     route = torch.empty((B, C, L), dtype=route_dtype, device=xc.device)
-    fn = lib.tt_morph_conv1d_fwd_f32 if xc.dtype == torch.float32 else lib.tt_morph_conv1d_fwd_f64
+    suffix = _FLOAT_SUFFIXES[xc.dtype]
+    fn = getattr(lib, f"tt_morph_conv1d_fwd_{suffix}")
     fn(
         xc.data_ptr(),
         wc.data_ptr(),
@@ -337,6 +388,8 @@ def cpp_morph_conv1d_backward(
     dilation: int,
     need_x: bool,
     need_w: bool,
+    is_packed: bool = False,
+    bit_width: int = 0,
 ) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor]]:
     """Lock-free parallel backward for depthwise causal 1D morph conv."""
     lib = load_cpp_library()
@@ -344,13 +397,16 @@ def cpp_morph_conv1d_backward(
     B, C, L = grad_output.shape
     gc = grad_output.detach().contiguous()
     rc = route.detach().contiguous()
+    dt_code = _DTYPE_CODE_PACKED if is_packed else _DTYPE_CODES[rc.dtype]
     grad_x = torch.empty((B, C, L), dtype=gc.dtype, device=gc.device) if need_x else None
     grad_w = torch.empty((C, kernel_size), dtype=gc.dtype, device=gc.device) if need_w else None
-    fn = lib.tt_morph_conv1d_bwd_f32 if gc.dtype == torch.float32 else lib.tt_morph_conv1d_bwd_f64
+    suffix = _FLOAT_SUFFIXES[gc.dtype]
+    fn = getattr(lib, f"tt_morph_conv1d_bwd_{suffix}")
     fn(
         gc.data_ptr(),
         rc.data_ptr(),
-        _DTYPE_CODES[rc.dtype],
+        dt_code,
+        int(bit_width),
         grad_x.data_ptr() if grad_x is not None else 0,
         grad_w.data_ptr() if grad_w is not None else 0,
         B, C, L, int(kernel_size), int(dilation),
@@ -359,6 +415,159 @@ def cpp_morph_conv1d_backward(
         torch.get_num_threads(),
     )
     return grad_x, grad_w
+
+
+def cpp_flash_tropical_attention_forward(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    score_variant: str = "hilbert",
+    agg_largest: bool = True,
+    causal: bool = False,
+    route_j_dtype: torch.dtype = torch.int32,
+    route_d1_dtype: torch.dtype = torch.uint8,
+    route_d2_dtype: Optional[torch.dtype] = torch.uint8,
+    gumbel_tau: float = 0.0,
+    seed_s1: int = 0,
+    seed_s2: int = 0,
+    seed_pull: int = 0,
+    gumbel_hard_value: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
+    """Register-tiled zero-4D/zero-score-matrix FlashTropicalAttention forward on CPU."""
+    lib = load_cpp_library()
+    assert lib is not None
+    leading = q.shape[:-2]
+    Lq, D = q.shape[-2], q.shape[-1]
+    Lk = k.shape[-2]
+    BH = 1
+    for dim in leading:
+        BH *= dim
+    out_shape = (*leading, Lq, D)
+    out = torch.empty((BH, Lq, D), dtype=q.dtype, device=q.device)
+    rj = torch.empty((BH, Lq, D), dtype=route_j_dtype, device=q.device)
+    rd1 = torch.empty((BH, Lq, D), dtype=route_d1_dtype, device=q.device)
+    need_d2 = score_variant in ("hilbert", "l_inf")
+    rd2_dt = route_d2_dtype if route_d2_dtype is not None else torch.uint8
+    rd2 = torch.empty((BH, Lq, D), dtype=rd2_dt, device=q.device) if need_d2 else None
+    if BH == 0 or Lq == 0 or Lk == 0 or D == 0:
+        return (
+            out.reshape(out_shape),
+            rj.reshape(out_shape),
+            rd1.reshape(out_shape),
+            rd2.reshape(out_shape) if rd2 is not None else None,
+        )
+
+    qc = q.detach().reshape(BH, Lq, D).contiguous()
+    kc = k.detach().reshape(BH, Lk, D).contiguous()
+    vc = v.detach().reshape(BH, Lk, D).contiguous()
+    suffix = _FLOAT_SUFFIXES[q.dtype]
+    fn = getattr(lib, f"tt_flash_tropical_attn_fwd_{suffix}")
+    fn(
+        qc.data_ptr(),
+        kc.data_ptr(),
+        vc.data_ptr(),
+        out.data_ptr(),
+        rj.data_ptr(),
+        _DTYPE_CODES[route_j_dtype],
+        rd1.data_ptr(),
+        _DTYPE_CODES[route_d1_dtype],
+        rd2.data_ptr() if rd2 is not None else 0,
+        _DTYPE_CODES[rd2_dt],
+        BH, Lq, Lk, D,
+        _SCORE_CODES[score_variant],
+        1 if agg_largest else 0,
+        1 if causal else 0,
+        torch.get_num_threads(),
+        float(gumbel_tau),
+        int(seed_s1) & 0xFFFFFFFFFFFFFFFF,
+        int(seed_s2) & 0xFFFFFFFFFFFFFFFF,
+        int(seed_pull) & 0xFFFFFFFFFFFFFFFF,
+        1 if gumbel_hard_value else 0,
+    )
+    return (
+        out.reshape(out_shape),
+        rj.reshape(out_shape),
+        rd1.reshape(out_shape),
+        rd2.reshape(out_shape) if rd2 is not None else None,
+    )
+
+
+def cpp_flash_tropical_attention_backward(
+    grad_output: torch.Tensor,
+    route_j: torch.Tensor,
+    route_d1: torch.Tensor,
+    route_d2: Optional[torch.Tensor],
+    *,
+    lk: int,
+    score_variant: str = "hilbert",
+    need_q: bool = True,
+    need_k: bool = True,
+    need_v: bool = True,
+    is_packed: bool = False,
+    bit_width_j: int = 0,
+    bit_width_d1: int = 0,
+    bit_width_d2: int = 0,
+) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor], Optional[torch.Tensor]]:
+    """Linear-time O(B*H*Lq*D) recomputation-free FlashTropicalAttention backward on CPU."""
+    lib = load_cpp_library()
+    assert lib is not None
+    leading = grad_output.shape[:-2]
+    Lq, D = grad_output.shape[-2], grad_output.shape[-1]
+    Lk = int(lk)
+    BH = 1
+    for dim in leading:
+        BH *= dim
+    q_shape = (*leading, Lq, D)
+    kv_shape = (*leading, Lk, D)
+
+    gc = grad_output.detach().reshape(BH, Lq, D).contiguous()
+    rjc = route_j.detach().contiguous()
+    rd1c = route_d1.detach().contiguous()
+    rd2c = route_d2.detach().contiguous() if route_d2 is not None else None
+
+    rj_code = _DTYPE_CODE_PACKED if is_packed else _DTYPE_CODES[rjc.dtype]
+    rd1_code = _DTYPE_CODE_PACKED if is_packed else _DTYPE_CODES[rd1c.dtype]
+    rd2_code = (_DTYPE_CODE_PACKED if is_packed else _DTYPE_CODES[rd2c.dtype]) if rd2c is not None else 0
+
+    grad_q = torch.empty((BH, Lq, D), dtype=gc.dtype, device=gc.device) if need_q else None
+    grad_k = torch.empty((BH, Lk, D), dtype=gc.dtype, device=gc.device) if need_k else None
+    grad_v = torch.empty((BH, Lk, D), dtype=gc.dtype, device=gc.device) if need_v else None
+    if BH == 0 or Lq == 0 or Lk == 0 or D == 0:
+        if grad_q is not None:
+            grad_q.zero_()
+        if grad_k is not None:
+            grad_k.zero_()
+        if grad_v is not None:
+            grad_v.zero_()
+        return (
+            grad_q.reshape(q_shape) if grad_q is not None else None,
+            grad_k.reshape(kv_shape) if grad_k is not None else None,
+            grad_v.reshape(kv_shape) if grad_v is not None else None,
+        )
+
+    suffix = _FLOAT_SUFFIXES[gc.dtype]
+    fn = getattr(lib, f"tt_flash_tropical_attn_bwd_{suffix}")
+    fn(
+        gc.data_ptr(),
+        rjc.data_ptr(), rj_code, int(bit_width_j),
+        rd1c.data_ptr(), rd1_code, int(bit_width_d1),
+        rd2c.data_ptr() if rd2c is not None else 0, rd2_code, int(bit_width_d2),
+        grad_q.data_ptr() if grad_q is not None else 0,
+        grad_k.data_ptr() if grad_k is not None else 0,
+        grad_v.data_ptr() if grad_v is not None else 0,
+        BH, Lq, Lk, D,
+        _SCORE_CODES[score_variant],
+        1 if need_q else 0,
+        1 if need_k else 0,
+        1 if need_v else 0,
+        torch.get_num_threads(),
+    )
+    return (
+        grad_q.reshape(q_shape) if grad_q is not None else None,
+        grad_k.reshape(kv_shape) if grad_k is not None else None,
+        grad_v.reshape(kv_shape) if grad_v is not None else None,
+    )
 
 
 def cpp_pack_routes(values: torch.Tensor, width: int) -> Optional[torch.Tensor]:
@@ -402,6 +611,8 @@ __all__ = [
     "cpp_tropical_linear_backward",
     "cpp_morph_conv1d_forward",
     "cpp_morph_conv1d_backward",
+    "cpp_flash_tropical_attention_forward",
+    "cpp_flash_tropical_attention_backward",
     "cpp_pack_routes",
     "cpp_unpack_routes",
 ]

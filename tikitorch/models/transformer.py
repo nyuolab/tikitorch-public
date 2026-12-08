@@ -66,7 +66,8 @@ class TropicalTransformer(FpgaAccelerable, nn.Module):
                  head_type: str = "tropical", input_type: str = "tropical",
                  task_type: str = "classification",
                  vocab_size: int = 32000, input_dim: int = 1,
-                 num_classes: int = 10):
+                 num_classes: int = 10,
+                 use_flash: bool = False):
         super().__init__()
         if d_ff is None:
             d_ff = d_model * 4
@@ -92,6 +93,7 @@ class TropicalTransformer(FpgaAccelerable, nn.Module):
                 score_variant=score_variant,
                 shift_mode=shift_mode,
                 norm_type=norm_type,
+                use_flash=use_flash,
             )
             for _ in range(n_layers)
         ])
@@ -182,7 +184,8 @@ class MoTEModel(FpgaAccelerable, nn.Module):
                  head_type: str = "tropical", input_type: str = "tropical",
                  task_type: str = "classification",
                  vocab_size: int = 32000, input_dim: int = 1,
-                 num_classes: int = 10):
+                 num_classes: int = 10,
+                 use_flash: bool = False):
         super().__init__()
         if d_ff is None:
             d_ff = d_model * 4

@@ -39,8 +39,16 @@ from __future__ import annotations
 from typing import Union
 
 from .cpp_backend import cpp_available
+from .custom_ops import (
+    custom_flash_tropical_attention,
+    custom_ops_available,
+    custom_ops_mode,
+    custom_tropical_linear,
+    get_use_custom_ops,
+    set_use_custom_ops,
+)
 from .device import Device, FpgaAccelerable, device
-from .triton_backend import TritonBackend, triton_available
+from .triton_backend import TritonBackend, can_use_triton_cuda, triton_available
 from .registry import (
     Backend,
     BackendCapabilities,
@@ -73,6 +81,13 @@ __all__ = [
     "TritonBackend",
     "cpp_available",
     "triton_available",
+    "can_use_triton_cuda",
+    "custom_ops_available",
+    "get_use_custom_ops",
+    "set_use_custom_ops",
+    "custom_ops_mode",
+    "custom_tropical_linear",
+    "custom_flash_tropical_attention",
     "BackendFallbackWarning",
     "register_backend",
     "get_backend",
