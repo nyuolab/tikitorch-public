@@ -19,12 +19,10 @@ Safety invariant: automatically disabled whenever a ``TorchDispatchMode``
 auditing always inspects exact ATen primitives.
 """
 
-from __future__ import annotations
-
 from contextlib import contextmanager
 import os
 import threading
-from typing import Optional
+from typing import Optional, Tuple
 
 import torch
 
@@ -105,7 +103,7 @@ def custom_ops_mode(enabled: bool = True):
         _STATE.enabled = prev
 
 
-def _packed_shape(numel: int, cardinality: int) -> tuple[int, ...]:
+def _packed_shape(numel: int, cardinality: int) -> Tuple[int, ...]:
     width = bits_for_cardinality(cardinality)
     return ((numel * width + 7) // 8,)
 
@@ -125,7 +123,7 @@ if _HAS_CUSTOM_OP:
         gumbel_tau: float,
         gumbel_seed: int,
         gumbel_hard_value: bool,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
         mode = _CODE_TO_MODE[int(mode_code)]
         in_features = weight.shape[1]
         direct_dtype = compact_index_dtype(in_features) if mode == "compact" else torch.int64
@@ -178,7 +176,7 @@ if _HAS_CUSTOM_OP:
         gumbel_tau: float,
         gumbel_seed: int,
         gumbel_hard_value: bool,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
         out_features, in_features = weight.shape
         out_shape = (*x.shape[:-1], out_features)
         out = x.new_empty(out_shape)
@@ -202,7 +200,7 @@ if _HAS_CUSTOM_OP:
         mode_code: int,
         need_x: bool,
         need_w: bool,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
         mode = _CODE_TO_MODE[int(mode_code)]
         is_packed = mode == "packed"
         bw = bits_for_cardinality(in_features) if is_packed else 0
@@ -261,7 +259,7 @@ if _HAS_CUSTOM_OP:
         mode_code: int,
         need_x: bool,
         need_w: bool,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
         out_features = grad_output.shape[-1]
         gx = grad_output.new_empty((*grad_output.shape[:-1], in_features))
         gw = grad_output.new_empty((out_features, in_features))
@@ -311,7 +309,7 @@ if _HAS_CUSTOM_OP:
         seed_s2: int,
         seed_pull: int,
         gumbel_hard_value: bool,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         from tikitorch import functional as F
 
         mode = _CODE_TO_MODE[int(mode_code)]
@@ -349,7 +347,7 @@ if _HAS_CUSTOM_OP:
         seed_s2: int,
         seed_pull: int,
         gumbel_hard_value: bool,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         mode = _CODE_TO_MODE[int(mode_code)]
         score_variant = _CODE_TO_SCORE[int(score_code)]
         out_shape = q.shape
@@ -399,7 +397,7 @@ if _HAS_CUSTOM_OP:
         need_q: bool,
         need_k: bool,
         need_v: bool,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         from tikitorch import functional as F
 
         mode = _CODE_TO_MODE[int(mode_code)]
@@ -439,7 +437,7 @@ if _HAS_CUSTOM_OP:
         need_q: bool,
         need_k: bool,
         need_v: bool,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         kv_shape = (*grad_out.shape[:-2], lk, grad_out.shape[-1])
         return grad_out.new_empty(grad_out.shape), grad_out.new_empty(kv_shape), grad_out.new_empty(kv_shape)
 

@@ -358,7 +358,7 @@ def measure_saved_tensors(model: torch.nn.Module | None = None):
         for b in model.buffers():
             param_ptrs.add(b.untyped_storage().data_ptr())
 
-    seen_ptrs: set[int] = set()
+    live_ptrs: dict[int, int] = {}
     stats: dict[str, Any] = {
         "total_saved_bytes": 0,
         "unique_saved_bytes": 0,
@@ -368,14 +368,29 @@ def measure_saved_tensors(model: torch.nn.Module | None = None):
         "tensors": [],
     }
 
+    class _PackedSavedRef:
+        __slots__ = ("ptr", "tensor")
+
+        def __init__(self, ptr: int, tensor: torch.Tensor) -> None:
+            self.ptr = ptr
+            self.tensor: torch.Tensor | None = tensor
+            live_ptrs[ptr] = live_ptrs.get(ptr, 0) + 1
+
+        def __del__(self) -> None:
+            count = live_ptrs.get(self.ptr, 0)
+            if count <= 1:
+                live_ptrs.pop(self.ptr, None)
+            else:
+                live_ptrs[self.ptr] = count - 1
+            self.tensor = None
+
     def pack_hook(tensor: torch.Tensor):
         nbytes = tensor.numel() * tensor.element_size()
         ptr = tensor.untyped_storage().data_ptr()
         is_param = ptr in param_ptrs
         is_route = (not is_param) and (not tensor.is_floating_point()) and (not tensor.is_complex())
         stats["total_saved_bytes"] += nbytes
-        if ptr not in seen_ptrs:
-            seen_ptrs.add(ptr)
+        if ptr not in live_ptrs:
             stats["unique_saved_bytes"] += nbytes
             if is_param:
                 stats["parameter_bytes"] += nbytes
@@ -389,10 +404,11 @@ def measure_saved_tensors(model: torch.nn.Module | None = None):
             "nbytes": nbytes,
             "kind": "parameter" if is_param else ("route" if is_route else "float_activation"),
         })
-        return tensor
+        return _PackedSavedRef(ptr, tensor)
 
-    def unpack_hook(tensor: torch.Tensor):
-        return tensor
+    def unpack_hook(packed: _PackedSavedRef) -> torch.Tensor:
+        assert packed.tensor is not None
+        return packed.tensor
 
     with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
         yield stats
