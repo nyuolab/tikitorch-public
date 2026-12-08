@@ -50,6 +50,7 @@ from .triton_backend import (
 
 _STATE = threading.local()
 _HAS_CUSTOM_OP = hasattr(torch.library, "custom_op")
+_ENV_CUSTOM_OPS = os.environ.get("TIKITORCH_CUSTOM_OPS", "").strip().lower() in ("1", "true", "yes")
 
 _MODE_TO_CODE = {"compact": 0, "packed": 1, "int64": 2}
 _CODE_TO_MODE = {0: "compact", 1: "packed", 2: "int64"}
@@ -66,18 +67,22 @@ def get_use_custom_ops() -> bool:
     """Whether custom-op dispatch is enabled and safe (no active TorchDispatchMode)."""
     if not _HAS_CUSTOM_OP:
         return False
+    compiling = False
+    try:
+        compiling = bool(torch.compiler.is_compiling())
+    except AttributeError:
+        pass
     local = getattr(_STATE, "enabled", None)
     if local is not None:
         enabled = bool(local)
+    elif compiling:
+        enabled = _ENV_CUSTOM_OPS
     else:
-        enabled = os.environ.get("TIKITORCH_CUSTOM_OPS", "").strip() in ("1", "true", "yes")
+        enabled = os.environ.get("TIKITORCH_CUSTOM_OPS", "").strip().lower() in ("1", "true", "yes")
     if not enabled:
         return False
-    try:
-        if torch.compiler.is_compiling():
-            return True
-    except AttributeError:
-        pass
+    if compiling:
+        return True
     return not _has_active_dispatch_mode()
 
 
